@@ -1,0 +1,228 @@
+"""数据访问：告警 upsert / 列表 / 确认 / 静默 / 统计。
+
+upsert 是这套系统的核心：同一个 dedupe_key 只保留一行，
+重复送达只增加 repeat_count，恢复时改 status，再次触发则 reopen。
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+from psycopg2.extras import Json, RealDictCursor
+
+from .db import conn
+
+
+def ensure_source(name: str, kind: str) -> int:
+    with conn() as c, c.cursor() as cur:
+        cur.execute(
+            """INSERT INTO alert_source (name, kind) VALUES (%s, %s)
+               ON CONFLICT (name) DO UPDATE SET kind = EXCLUDED.kind
+               RETURNING id""",
+            (name, kind),
+        )
+        return int(cur.fetchone()[0])
+
+
+def add_event(alert_id: int, kind: str, actor: str = "", payload: dict | None = None) -> None:
+    with conn() as c, c.cursor() as cur:
+        cur.execute(
+            "INSERT INTO alert_events (alert_id, kind, actor, payload) VALUES (%s, %s, %s, %s)",
+            (alert_id, kind, actor, Json(payload or {})),
+        )
+
+
+def record_notification(alert_id: int, channel: str, target: str, status: str, error: str = "", payload: dict | None = None) -> None:
+    with conn() as c, c.cursor() as cur:
+        cur.execute(
+            """INSERT INTO alert_notifications (alert_id, channel, target, status, error, payload)
+               VALUES (%s, %s, %s, %s, %s, %s)""",
+            (alert_id, channel, target, status, error[:500], Json(payload or {})),
+        )
+
+
+def upsert_alert(source_id: int, a: dict) -> tuple[dict, str]:
+    """返回 (行, 动作)。动作：ingested | repeated | resolved | reopened | resolved_repeat"""
+    now = datetime.now(timezone.utc)
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            "SELECT * FROM alerts WHERE source_id = %s AND dedupe_key = %s FOR UPDATE",
+            (source_id, a["fingerprint"]),
+        )
+        row = cur.fetchone()
+
+        if row is None:
+            cur.execute(
+                """INSERT INTO alerts
+                   (source_id, dedupe_key, name, severity, status, service, environment,
+                    summary, description, labels, annotations, starts_at, ends_at, last_seen_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   RETURNING *""",
+                (
+                    source_id, a["fingerprint"], a["name"], a["severity"], a["status"],
+                    a["service"], a["environment"], a["summary"], a["description"],
+                    Json(a["labels"]), Json(a["annotations"]), a["starts_at"], a["ends_at"], now,
+                ),
+            )
+            new_row = cur.fetchone()
+            action = "ingested"
+        else:
+            if a["status"] == "resolved":
+                if row["status"] == "resolved":
+                    action = "resolved_repeat"
+                    cur.execute(
+                        "UPDATE alerts SET last_seen_at=%s, updated_at=%s WHERE id=%s",
+                        (now, now, row["id"]),
+                    )
+                else:
+                    action = "resolved"
+                    cur.execute(
+                        """UPDATE alerts SET status='resolved', ends_at=%s, last_seen_at=%s, updated_at=%s
+                           WHERE id=%s""",
+                        (a["ends_at"] or now, now, now, row["id"]),
+                    )
+            else:
+                action = "reopened" if row["status"] == "resolved" else "repeated"
+                cur.execute(
+                    """UPDATE alerts SET status='firing', severity=%s, summary=%s, description=%s,
+                              labels=%s, annotations=%s, last_seen_at=%s, repeat_count=repeat_count+1,
+                              ends_at=NULL, ack_at=CASE WHEN %s = 'reopened' THEN NULL ELSE ack_at END,
+                              ack_by =CASE WHEN %s = 'reopened' THEN NULL ELSE ack_by END,
+                              escalated_at=CASE WHEN %s = 'reopened' THEN NULL ELSE escalated_at END,
+                              updated_at=%s
+                       WHERE id=%s""",
+                    (a["severity"], a["summary"], a["description"], Json(a["labels"]),
+                     Json(a["annotations"]), now, action, action, action, now, row["id"]),
+                )
+            cur.execute("SELECT * FROM alerts WHERE id=%s", (row["id"],))
+            new_row = cur.fetchone()
+
+    add_event(int(new_row["id"]), "ingested" if action == "ingested" else action, "", {"severity": new_row["severity"]})
+    return dict(new_row), action
+
+
+def get_alert(alert_id: int) -> dict | None:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM alerts WHERE id=%s", (alert_id,))
+        row = cur.fetchone()
+        return dict(row) if row else None
+
+
+def list_alerts(status: str | None, severity: str | None, service: str | None, limit: int = 100) -> list[dict]:
+    clauses, args = [], []
+    if status:
+        clauses.append("status = %s")
+        args.append(status)
+    if severity:
+        clauses.append("severity = %s")
+        args.append(severity)
+    if service:
+        clauses.append("(service = %s OR service ILIKE %s)")
+        args.extend([service, f"%{service}%"])
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    args.append(max(1, min(limit, 500)))
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            f"SELECT * FROM alerts {where} ORDER BY (status='firing') DESC, last_seen_at DESC LIMIT %s",
+            args,
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def ack(alert_id: int, actor: str) -> dict | None:
+    now = datetime.now(timezone.utc)
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            "UPDATE alerts SET ack_at=%s, ack_by=%s, updated_at=%s WHERE id=%s RETURNING *",
+            (now, actor[:64], now, alert_id),
+        )
+        row = cur.fetchone()
+    if row:
+        add_event(alert_id, "acked", actor)
+        return dict(row)
+    return None
+
+
+def set_silenced(alert_id: int, until: datetime, actor: str, reason: str) -> dict | None:
+    now = datetime.now(timezone.utc)
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            "UPDATE alerts SET silenced_until=%s, updated_at=%s WHERE id=%s RETURNING *",
+            (until, now, alert_id),
+        )
+        row = cur.fetchone()
+    if row:
+        add_event(alert_id, "silenced", actor, {"until": until.isoformat(), "reason": reason})
+        return dict(row)
+    return None
+
+
+def mark_notified(alert_id: int) -> None:
+    with conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE alerts SET notified_at=now(), updated_at=now() WHERE id=%s", (alert_id,))
+
+
+def mark_escalated(alert_id: int) -> None:
+    with conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE alerts SET escalated_at=now(), updated_at=now() WHERE id=%s", (alert_id,))
+
+
+def stale_unacked(minutes: int) -> list[dict]:
+    """P0 且未确认、未静默、未升级、已触发超过 N 分钟。"""
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """SELECT * FROM alerts
+               WHERE status='firing' AND severity='P0' AND ack_at IS NULL AND escalated_at IS NULL
+                 AND (silenced_until IS NULL OR silenced_until < now())
+                 AND starts_at < now() - (%s || ' minutes')::interval
+               ORDER BY starts_at ASC""",
+            (minutes,),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def set_related_changes(alert_id: int, changes: list[dict]) -> None:
+    with conn() as c, c.cursor() as cur:
+        cur.execute(
+            "UPDATE alerts SET related_changes=%s, updated_at=now() WHERE id=%s",
+            (Json(changes), alert_id),
+        )
+
+
+def stats() -> dict:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM v_alert_24h")
+        by_sev = [dict(r) for r in cur.fetchall()]
+        cur.execute(
+            """SELECT count(*) FILTER (WHERE status='firing') AS open,
+                      count(*) FILTER (WHERE status='firing' AND ack_at IS NULL) AS unacked,
+                      count(*) FILTER (WHERE status='firing' AND silenced_until > now()) AS silenced
+               FROM alerts"""
+        )
+        head = dict(cur.fetchone())
+        cur.execute("SELECT severity, count(*) AS n FROM alerts WHERE status='firing' GROUP BY 1")
+        open_by_sev = {r["severity"]: int(r["n"]) for r in cur.fetchall()}
+    return {"open": int(head["open"] or 0), "unacked": int(head["unacked"] or 0),
+            "silenced": int(head["silenced"] or 0), "open_by_severity": open_by_sev,
+            "last_24h": by_sev}
+
+
+# ---- 静默匹配 ----
+def active_silences() -> list[dict]:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            "SELECT * FROM alert_silences WHERE starts_at <= now() AND ends_at >= now() ORDER BY ends_at ASC"
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def add_silence(matchers: list[dict], ends_at: datetime, reason: str, actor: str) -> int:
+    with conn() as c, c.cursor() as cur:
+        cur.execute(
+            """INSERT INTO alert_silences (matchers, ends_at, reason, created_by)
+               VALUES (%s, %s, %s, %s) RETURNING id""",
+            (Json(matchers), ends_at, reason, actor),
+        )
+        return int(cur.fetchone()[0])

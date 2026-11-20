@@ -1,0 +1,35 @@
+{"status":"ok","db":true,"service":"zebraalert"} [code=200]
+=== 验收 ===
+[PASS] 健康检查 — {'status': 'ok', 'db': True, 'service': 'zebraalert'}
+[PASS] Alertmanager 接入 P0 — {'id': 1, 'action': 'ingested', 'severity': 'P0', 'service': 'go-demo', 'silenced': False, 'related_changes': 5, 'push': [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured'}]}
+[PASS] 关联最近变更 — related_changes=5
+[PASS] 同指纹去重（不新增行） — {'id': 1, 'action': 'repeated', 'severity': 'P0', 'service': 'go-demo', 'silenced': False, 'related_changes': 5, 'push': []}
+[PASS] 重复次数累加 — repeat_count=2
+[PASS] 时间线有事件 — events=['repeated', 'ingested']
+[PASS] 推送有记录（无 webhook 记 skipped） — [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured', 'at': '2026-11-21 00:49:25.712142+08:00'}]
+[PASS] 恢复事件 — {'id': 1, 'action': 'resolved', 'severity': 'P0', 'service': 'go-demo', 'silenced': False, 'related_changes': 5, 'push': [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured'}]}
+[PASS] 状态变 resolved 且有 ends_at — resolved
+[PASS] 恢复后再触发 → reopened — {'id': 1, 'action': 'reopened', 'severity': 'P0', 'service': 'go-demo', 'silenced': False, 'related_changes': 5, 'push': [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured'}]}
+[PASS] 静默生效（入库但不推） — {'id': 2, 'action': 'ingested', 'severity': 'P0', 'service': 'go-demo', 'silenced': True, 'related_changes': 5, 'push': []}
+[PASS] 通用来源 P1 接入 — {'id': 3, 'action': 'ingested', 'severity': 'P1', 'service': 'order-svc', 'silenced': False, 'related_changes': 0, 'push': [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured'}]}
+[PASS] 确认落库 — {'ok': True, 'id': 1, 'ack_by': 'daming'}
+[PASS] P0 未确认自动升级 — escalated=[4]
+[PASS] 统计接口可用 — open=4 unacked=3
+[PASS] 列表可查 — 4 条 firing
+
+=== 16/16 通过 ===
+=== pytest ===
+.........                                                                [100%]
+9 passed in 0.16s
+
+=== 网关通路（真实网关 4121，2026-11-21 00:50 实测）===
+GET  http://127.0.0.1:4121/alert/api/stats          -> 401（路由已存在，需 JWT）
+POST http://127.0.0.1:4121/alert/api/ingest/generic -> 200 {"received":1,...,"id":6}
+     -> zebra_alert.alerts 里出现 id=6 ViaGateway4121 (P0)，summary='via gateway'
+POST 同上（中文 body，--data-binary）                -> 200 {"id":7}，summary='经网关中文摘要' 正确入库
+备注：路由与白名单写进 zebra_gateway 库（库驱动，30s 热重载），无需重启网关。
+
+=== 飞书真实推送（4129 实例，接 zebra_cicd 里既有 webhook）===
+POST /alert/api/ingest/generic -> push=[{"channel":"feishu","status":"sent","error":""}]
+alert_notifications: status=sent, error 为空；飞书返回 code=0
+消息正文（节选）：🟠 **P1 告警**｜go-demo / prod / **ZebraAlert 联调** / 首次 11-21 00:45 · 重复 1 次
