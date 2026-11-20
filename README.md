@@ -81,6 +81,21 @@ python scripts/acceptance.py http://127.0.0.1:4127
 python -m pytest tests -q
 ```
 
+## 六点五、RBAC 权限点（已登记）
+
+`zebra_rbac.functions` 里已注册 5 个权限点，可在「权限管理 → 功能管理」里分配：
+
+| func_id | 名称 | 方法 | URI |
+|---|---|---|---|
+| 296 | alert 查询 alerts | GET | `/alert/api/alerts` |
+| 297 | alert 查询 alerts/{alert_id} | GET | `/alert/api/alerts/{alert_id}` |
+| 298 | alert 查询 stats | GET | `/alert/api/stats` |
+| 299 | alert 确认 alerts/{alert_id}/ack | POST | `/alert/api/alerts/{alert_id}/ack` |
+| 300 | alert 静默 alerts/{alert_id}/silence | POST | `/alert/api/alerts/{alert_id}/silence` |
+
+已授权：`基础设施只读`(2) 三个查询点；`基础设施运维`(3) / `基础设施高危`(4) 全部五个。
+分组：`告警中心`(49, 查询类) 与 `alert:actions`(50, 变更类) —— 读写分开，便于只读角色复用。
+
 ## 六、网关接入（ZebraGateway）
 
 网关的路由是**库驱动**的（`zebra_gateway.service_routes` / `whitelist_routes`，30s 自动重载，不用重启）：
