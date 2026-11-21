@@ -163,8 +163,19 @@ def get_alert(alert_id: int) -> dict:
             (alert_id,),
         )
         notes = [{"channel": c_, "status": s, "error": e, "at": str(t)} for c_, s, e, t in cur.fetchall()]
+    # 这次告警触发过哪些处置预案（页面详情要用）
+    with db.conn() as c, c.cursor() as cur:
+        cur.execute(
+            """SELECT p.name AS playbook, r.job_name, r.status, r.error, r.at
+               FROM alert_playbook_runs r JOIN alert_playbooks p ON p.id = r.playbook_id
+               WHERE r.alert_id = %s ORDER BY r.at DESC LIMIT 10""",
+            (alert_id,),
+        )
+        pbruns = [{"playbook": a, "job_name": b, "status": c_, "error": d, "at": str(e)}
+                  for a, b, c_, d, e in cur.fetchall()]
     row["events"] = events
     row["notifications"] = notes
+    row["playbook_runs"] = pbruns
     return row
 
 

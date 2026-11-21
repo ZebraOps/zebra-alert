@@ -27,8 +27,10 @@ CREATE TABLE IF NOT EXISTS alert_playbook_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_pb_runs ON alert_playbook_runs (playbook_id, at DESC);
 
-CREATE OR REPLACE VIEW v_playbook_activity AS
-SELECT p.id, p.name, p.job_name, p.enabled, p.cooldown_minutes, p.last_fired_at,
+-- 注意：加列不能用 CREATE OR REPLACE（PG 不允许改列名/插列），必须先 DROP
+DROP VIEW IF EXISTS v_playbook_activity;
+CREATE VIEW v_playbook_activity AS
+SELECT p.id, p.name, p.match, p.job_name, p.enabled, p.cooldown_minutes, p.last_fired_at,
        (SELECT count(*) FROM alert_playbook_runs r WHERE r.playbook_id = p.id
           AND r.status = 'triggered' AND r.at > now() - interval '24 hours') AS fired_24h
 FROM alert_playbooks p;
