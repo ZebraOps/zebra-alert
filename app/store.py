@@ -57,13 +57,16 @@ def upsert_alert(source_id: int, a: dict) -> tuple[dict, str]:
             cur.execute(
                 """INSERT INTO alerts
                    (source_id, dedupe_key, name, severity, status, service, environment,
-                    summary, description, labels, annotations, starts_at, ends_at, last_seen_at)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    summary, description, labels, annotations, starts_at, ends_at, last_seen_at,
+                    signal_kind, entity_kind, entity_id, source_ref)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                    RETURNING *""",
                 (
                     source_id, a["fingerprint"], a["name"], a["severity"], a["status"],
                     a["service"], a["environment"], a["summary"], a["description"],
                     Json(a["labels"]), Json(a["annotations"]), a["starts_at"], a["ends_at"], now,
+                    a.get("signal_kind") or "unknown", a.get("entity_kind") or "",
+                    a.get("entity_id") or "", Json(a.get("source_ref") or {}),
                 ),
             )
             new_row = cur.fetchone()
@@ -86,14 +89,18 @@ def upsert_alert(source_id: int, a: dict) -> tuple[dict, str]:
             else:
                 action = "reopened" if row["status"] == "resolved" else "repeated"
                 cur.execute(
-                    """UPDATE alerts SET status='firing', severity=%s, summary=%s, description=%s,
+                    """UPDATE alerts SET signal_kind=COALESCE(NULLIF(%s,''), signal_kind),
+                              entity_kind=COALESCE(NULLIF(%s,''), entity_kind),
+                              entity_id=COALESCE(NULLIF(%s,''), entity_id),
+                              status='firing', severity=%s, summary=%s, description=%s,
                               labels=%s, annotations=%s, last_seen_at=%s, repeat_count=repeat_count+1,
                               ends_at=NULL, ack_at=CASE WHEN %s = 'reopened' THEN NULL ELSE ack_at END,
                               ack_by =CASE WHEN %s = 'reopened' THEN NULL ELSE ack_by END,
                               escalated_at=CASE WHEN %s = 'reopened' THEN NULL ELSE escalated_at END,
                               updated_at=%s
                        WHERE id=%s""",
-                    (a["severity"], a["summary"], a["description"], Json(a["labels"]),
+                    (a.get("signal_kind") or "", a.get("entity_kind") or "", a.get("entity_id") or "",
+                     a["severity"], a["summary"], a["description"], Json(a["labels"]),
                      Json(a["annotations"]), now, action, action, action, now, row["id"]),
                 )
             cur.execute("SELECT * FROM alerts WHERE id=%s", (row["id"],))

@@ -48,11 +48,14 @@ def dict_cursor(c):
 
 
 def init_schema() -> None:
-    sql_path = pathlib.Path(__file__).resolve().parent.parent / "sql" / "001_init.sql"
-    ddl = sql_path.read_text(encoding="utf-8")
+    """按文件名顺序执行 sql/*.sql。所有脚本都写成可重复执行（IF NOT EXISTS），
+    这样升级环境只需要重启服务，不需要手工跑迁移。"""
+    sql_dir = pathlib.Path(__file__).resolve().parent.parent / "sql"
+    files = sorted(sql_dir.glob("*.sql"))
     with conn() as c, c.cursor() as cur:
-        cur.execute(ddl)
-    log.info("schema ensured from %s", sql_path.name)
+        for f in files:
+            cur.execute(f.read_text(encoding="utf-8"))
+    log.info("schema ensured from %s", ", ".join(f.name for f in files))
 
 
 def ping() -> bool:

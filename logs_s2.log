@@ -1,0 +1,15 @@
+ERROR:    Traceback (most recent call last):
+  File "F:\code\.venv-mcp\Lib\site-packages\starlette\routing.py", line 661, in lifespan
+    async with self.lifespan_context(app) as maybe_state:
+  File "C:\Users\chenwenming\AppData\Roaming\uv\python\cpython-3.11-windows-x86_64-none\Lib\contextlib.py", line 210, in __aenter__
+    return await anext(self.gen)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "F:\code\zebraops\ZebraAlert\app\main.py", line 28, in lifespan
+    db.init_schema()
+  File "F:\code\zebraops\ZebraAlert\app\db.py", line 57, in init_schema
+    cur.execute(f.read_text(encoding="utf-8"))
+psycopg2.errors.CheckViolation: new row for relation "alert_source" violates check constraint "alert_source_kind_check"
+DETAIL:  Failing row contains (1, cloudevents, cloudevents, t, 2026-11-21 07:58:49.587773+08).
+
+
+ERROR:    Application startup failed. Exiting.

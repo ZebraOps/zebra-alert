@@ -76,6 +76,40 @@ def main() -> int:
     r4 = c.post("/alert/api/ingest/alertmanager", json=am_payload("firing", "go-demo", "prod", "fp-accept-1")).json()
     check("恢复后再触发 → reopened", r4["results"][0]["action"] == "reopened", str(r4["results"][0]))
 
+
+    # --- S2: CloudEvents 云事件（阿里云 RDS 主备切换）---
+    ce = {
+        "specversion": "1.0",
+        "id": "evt-acc-rds-001",
+        "source": "acs.rds.cn-hefei",
+        "type": "com.aliyun.rds.MasterInstanceFailover",
+        "subject": "rm-acc001",
+        "time": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "severity": "critical",
+        "data": {"summary": "RDS 主备切换", "db": "rm-acc001", "environment": "prod"},
+    }
+    r_ce = c.post("/alert/api/ingest/cloudevents", json=ce).json()["results"][0]
+    check("CloudEvents 云事件接入", r_ce["action"] == "ingested" and r_ce["signal_kind"] == "cloud_event", str(r_ce))
+    check("云事件实体识别（db）", r_ce["entity"] == "db:rm-acc001", r_ce["entity"])
+
+    r_ce2 = c.post("/alert/api/ingest/cloudevents", json=ce).json()["results"][0]
+    check("云事件按 CE id 幂等", r_ce2["action"] == "repeated" and r_ce2["id"] == r_ce["id"], str(r_ce2))
+
+    # --- 中间件事件（Kafka 分区离线）---
+    mw = {"id": "evt-acc-kafka-1", "source": "k8s.event", "type": "kafka.PartitionOffline",
+          "severity": "warning", "subject": "kafka-prod-3",
+          "data": {"service": "kafka-prod", "environment": "prod", "summary": "分区 12 离线"}}
+    r_mw = c.post("/alert/api/ingest/cloudevents", json=mw).json()["results"][0]
+    check("中间件事件识别", r_mw["signal_kind"] == "middleware_event" and r_mw["severity"] == "P1", str(r_mw))
+
+    # --- 日志异常（Loki ruler 风格，带样本与查询链接）---
+    lg = {"id": "evt-acc-log-1", "source": "loki", "type": "log.ORDER_TIMEOUT",
+          "severity": "info", "subject": "order-svc",
+          "data": {"service": "order-svc", "environment": "prod", "summary": "5 分钟 1200 条超时",
+                   "url": "https://grafana/explore?q=ORDER_TIMEOUT"}}
+    r_lg = c.post("/alert/api/ingest/cloudevents", json=lg).json()["results"][0]
+    check("日志异常接入", r_lg["signal_kind"] == "log_anomaly", str(r_lg))
+
     # --- 静默 ---
     c.post("/alert/api/silences", json={"matchers": [{"name": "service", "value": "go-demo"}], "minutes": 30, "reason": "验收测试"})
     r5 = c.post("/alert/api/ingest/alertmanager",

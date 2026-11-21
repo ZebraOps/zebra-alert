@@ -13,6 +13,8 @@
 | **D1 告警接入** | `POST /alert/api/ingest/{alertmanager\|generic\|zabbix}`，三种来源归一化成同一套字段；同指纹去重、恢复自动关闭、再触发自动 reopen |
 | **D2 变更关联** | 新告警入库时只读查询 `zebra_cicd`，把最近 N 小时内同名服务的发布任务挂到 `related_changes`；关联失败不影响告警入库 |
 | **D3 推送路由** | 按严重度路由（P0 立即 @所有人、P1 立即、P2 不即时推）、静默窗口、P0 未确认超时自动升级、推送结果逐条落库 |
+| **S2 多源接入** | CloudEvents 1.0 通用入口（云事件总线）、`signal_kind` + `entity` 统一模型、中间件事件与日志异常识别 |
+| **S2.5 主动探测** | http / tcp / promql 三类执行器，配置驱动、连败/连胜状态机、执行记录可查 |
 
 ## 二、数据模型（`sql/001_init.sql`）
 
@@ -42,6 +44,11 @@
 | POST | `/alert/api/silences` | 全局静默：`{"matchers":[{"name":"service","value":"go-demo"}],"minutes":30}` |
 | GET | `/alert/api/stats` | 未恢复/未确认/静默数 + 24h 按严重度统计 |
 | POST | `/alert/api/escalate/run?minutes=10` | 手动跑一次升级扫描（运维/测试用） |
+| POST | `/alert/api/ingest/cloudevents` | CloudEvents 1.0（云事件总线统一格式，按 CE `id` 幂等） |
+| GET/POST | `/alert/api/probes` | 探测目标列表 / 新建 |
+| PATCH/DELETE | `/alert/api/probes/{id}` | 修改 / 删除（改完下一轮 tick 生效，不用重启） |
+| POST | `/alert/api/probes/{id}/run` | 立即执行一次（调试用，不走调度） |
+| GET | `/alert/api/probes/{id}/runs?limit=20` | 执行记录（`为什么没告警`的证据） |
 
 **入站鉴权**：配置了 `ZEBRA_ALERT_INGEST_TOKEN` 后，所有 ingest 请求必须带 `X-Alert-Token` 头。不配就是不校验（只允许本地开发）。
 
@@ -96,6 +103,35 @@ python -m pytest tests -q
 已授权：`基础设施只读`(2) 三个查询点；`基础设施运维`(3) / `基础设施高危`(4) 全部五个。
 分组：`告警中心`(49, 查询类) 与 `alert:actions`(50, 变更类) —— 读写分开，便于只读角色复用。
 
+## 六点三、主动探测（拉）
+
+被动接入依赖「别人配了告警」。主动探测是第二条腿：平台自己按间隔去查，适合对外 API 存活、
+端口连通、依赖探活、核心链路黑盒、库里的数据是否在涨。
+
+| kind | config | 判定 |
+|---|---|---|
+| `http` | `{url, method, expect_status, contains, headers}` | 状态码与内容断言全过才 ok |
+| `tcp` | `{host, port}` | 能建连才 ok |
+| `promql` | `{url, expr, mode: gt\|lt\|eq0\|eq, threshold}` | 结果与阈值比较，`eq0` 用于「目标存在性」反向断言 |
+
+```bash
+# 建一个 TCP 探活目标：每 5 秒一次，连续 2 次失败才告警
+curl -X POST localhost:4127/alert/api/probes -H 'Content-Type: application/json' -d '{
+  "name": "order-api-tcp", "kind": "tcp",
+  "config": {"host": "10.0.0.21", "port": 8080},
+  "interval_s": 5, "timeout_s": 2, "severity": "P1",
+  "consecutive_fail": 2, "consecutive_ok": 1,
+  "entity_kind": "service", "entity_id": "order-api", "environment": "prod"
+}'
+```
+
+**状态机**：连续 `consecutive_fail` 次失败才发信号；连续 `consecutive_ok` 次成功才恢复。
+单次波动只改连败计数，不产生告警也不关闭告警——没有这条，网络抖一下就是一轮告警风暴。
+
+**多副本安全**：调度用 `pg_try_advisory_lock` 选主，只有拿到锁的实例真正执行探测。
+
+探测产生的信号 `signal_kind=probe`，与被动接入**共用同一套**去重、静默、变更关联、升级和推送。
+
 ## 六、网关接入（ZebraGateway）
 
 网关的路由是**库驱动**的（`zebra_gateway.service_routes` / `whitelist_routes`，30s 自动重载，不用重启）：
@@ -140,6 +176,9 @@ route:
 6. **`/alert/health` 需要服务重启后才可通过网关访问**：代码已加别名，但运行中的实例是旧进程。
 7. **无批量操作**：确认/静默只能单条。
 8. **在 `zebra_cicd` 上是裸 SQL 只读查询**：没有走 CICD 的 API，表结构变更需要同步改 `correlate.py`。
+9. **探测执行器只有 http/tcp/promql**：没有 SNMP、JMX、数据库 SQL 断言、Kafka lag 直查（多数可用 promql 覆盖）。
+10. **抑制（父告警压子告警）与事件簇聚合还没做**：见 `docs/INGESTION-DESIGN.md` §4 的 L3/L4。
+11. **后台页面还没展示 `signal_kind` / 实体 / 探测目标管理**：目前页面只有告警列表，探测目标靠 API 管理。
 
 ## 九、与其它项目的关系
 

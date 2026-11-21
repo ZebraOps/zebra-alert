@@ -1,0 +1,22 @@
+=== 主动探测振荡验收（2026-11-21，DB=zebra_alert_probe，端口 4136）===
+目标: zebraalert-self-tcp kind=tcp 127.0.0.1:4597 interval=5s timeout=2s severity=P1 consecutive_fail=2 consecutive_ok=1
+
+1) 目标存活（4597 监听中）：手动跑两次 -> ok=True, fail_streak=0, 无告警
+2) kill 掉监听器，等调度自动执行：
+   目标态: last_status=ok fail_streak=0 ok_streak=14 alert_id=None last_error=
+   告警: id=1 name=Probe zebraalert-self-tcp failed severity=P1 signal_kind=probe entity=service:zebraalert-probe-demo status=resolved repeat_count=2
+   摘要: 连续 3 次探测失败：TimeoutError: timed out
+3) 恢复监听器，等调度自动执行：
+   目标态: last_status=ok ok_streak=4 alert_id=None
+   告警: status=resolved ends_at=2026-11-21T08:00:39+08:00
+   时间线: resolved -> repeated -> ingested（同一行，没有产生第二条告警）
+
+探测执行记录（最近 8 次，ok / status_code）:
+   OK   4597 0ms 
+   OK   4597 0ms 
+   OK   4597 0ms 
+   OK   4597 23ms 
+   OK   4597 25ms 
+   OK   4597 23ms 
+   OK   4597 23ms 
+   OK   4597 22ms 

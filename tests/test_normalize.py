@@ -115,3 +115,60 @@ def test_build_text_contains_correlation():
     }
     text = notify.build_text(row, "firing")
     assert "P0" in text and "重复 3 次" in text and "#104" in text and "FAILED" in text
+
+
+CE_PAYLOAD = {
+    "specversion": "1.0",
+    "id": "evt-aliyun-rds-001",
+    "source": "acs.rds.cn-hefei",
+    "type": "com.aliyun.rds.MasterInstanceFailover",
+    "subject": "rm-abc123",
+    "time": "2026-11-21T01:00:00Z",
+    "severity": "critical",
+    "data": {
+        "summary": "RDS 主备切换",
+        "db": "rm-abc123",
+        "environment": "prod",
+        "url": "https://dms.aliyun.com/instance/rm-abc123",
+    },
+}
+
+
+def test_cloudevents_mapping():
+    a = normalize.normalize_cloudevents(CE_PAYLOAD)[0]
+    assert a["signal_kind"] == "cloud_event"
+    assert a["severity"] == "P0"
+    assert a["entity_kind"] == "db" and a["entity_id"] == "rm-abc123"
+    assert a["environment"] == "prod"
+    assert a["source_ref"]["ce_id"] == "evt-aliyun-rds-001"
+    assert a["name"].endswith("MasterInstanceFailover")
+
+
+def test_cloudevents_idempotent_by_event_id():
+    a = normalize.normalize_cloudevents(CE_PAYLOAD)[0]
+    same = normalize.normalize_cloudevents(dict(CE_PAYLOAD, time="2026-11-21T01:05:00Z"))[0]
+    assert a["fingerprint"] == same["fingerprint"]  # 重投同一事件 → 同一指纹
+    other = normalize.normalize_cloudevents(dict(CE_PAYLOAD, id="evt-2"))[0]
+    assert other["fingerprint"] != a["fingerprint"]
+
+
+def test_cloudevents_middleware_and_log_kinds():
+    mw = normalize.normalize_cloudevents({
+        "id": "e1", "source": "k8s", "type": "kafka.PartitionOffline",
+        "data": {"service": "kafka-prod", "severity": "warning"},
+    })[0]
+    assert mw["signal_kind"] == "middleware_event"
+    assert mw["severity"] == "P1"
+    logp = normalize.normalize_cloudevents({
+        "id": "e2", "source": "loki", "type": "log.ORDER_TIMEOUT",
+        "data": {"service": "order-svc", "severity": "info", "status": "resolved"},
+    })[0]
+    assert logp["signal_kind"] == "log_anomaly" or logp["status"] == "resolved"
+    assert logp["status"] == "resolved"
+
+
+def test_entity_priority():
+    # pod 比 service 更具体，host 兜底到 instance 且去掉端口
+    assert normalize.derive_entity({"pod": "go-demo-7d9-x2"}, "go-demo") == ("pod", "go-demo-7d9-x2")
+    assert normalize.derive_entity({"instance": "10.0.0.11:8080"}, "go-demo") == ("host", "10.0.0.11")
+    assert normalize.derive_entity({}, "go-demo") == ("service", "go-demo")

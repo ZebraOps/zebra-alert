@@ -1,0 +1,28 @@
+=== ZebraAlert S2 验收（2026-11-21，DB=zebra_alert_ev，correlate 48h）===
+[PASS] 健康检查 — {'status': 'ok', 'db': True, 'service': 'zebraalert'}
+[PASS] Alertmanager 接入 P0 — {'id': 1, 'action': 'ingested', 'severity': 'P0', 'signal_kind': 'metric_alert', 'entity': 'host:go-demo-1', 'service': 'go-demo', 'silenced': False, 'related_changes': 5, 'push': [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured'}]}
+[PASS] 关联最近变更 — related_changes=5
+[PASS] 同指纹去重（不新增行） — {'id': 1, 'action': 'repeated', 'severity': 'P0', 'signal_kind': 'metric_alert', 'entity': 'host:go-demo-1', 'service': 'go-demo', 'silenced': False, 'related_changes': 5, 'push': []}
+[PASS] 重复次数累加 — repeat_count=2
+[PASS] 时间线有事件 — events=['repeated', 'ingested']
+[PASS] 推送有记录（无 webhook 记 skipped） — [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured', 'at': '2026-11-21 08:01:39.406084+08:00'}]
+[PASS] 恢复事件 — {'id': 1, 'action': 'resolved', 'severity': 'P0', 'signal_kind': 'metric_alert', 'entity': 'host:go-demo-1', 'service': 'go-demo', 'silenced': False, 'related_changes': 5, 'push': [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured'}]}
+[PASS] 状态变 resolved 且有 ends_at — resolved
+[PASS] 恢复后再触发 → reopened — {'id': 1, 'action': 'reopened', 'severity': 'P0', 'signal_kind': 'metric_alert', 'entity': 'host:go-demo-1', 'service': 'go-demo', 'silenced': False, 'related_changes': 5, 'push': [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured'}]}
+[PASS] CloudEvents 云事件接入 — {'id': 2, 'action': 'ingested', 'severity': 'P0', 'signal_kind': 'cloud_event', 'entity': 'db:rm-acc001', 'service': 'rm-acc001', 'silenced': False, 'related_changes': 0, 'push': [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured'}]}
+[PASS] 云事件实体识别（db） — db:rm-acc001
+[PASS] 云事件按 CE id 幂等 — {'id': 2, 'action': 'repeated', 'severity': 'P0', 'signal_kind': 'cloud_event', 'entity': 'db:rm-acc001', 'service': 'rm-acc001', 'silenced': False, 'related_changes': 0, 'push': []}
+[PASS] 中间件事件识别 — {'id': 3, 'action': 'ingested', 'severity': 'P1', 'signal_kind': 'middleware_event', 'entity': 'service:kafka-prod', 'service': 'kafka-prod', 'silenced': False, 'related_changes': 0, 'push': [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured'}]}
+[PASS] 日志异常接入 — {'id': 4, 'action': 'ingested', 'severity': 'P2', 'signal_kind': 'log_anomaly', 'entity': 'service:order-svc', 'service': 'order-svc', 'silenced': False, 'related_changes': 0, 'push': []}
+[PASS] 静默生效（入库但不推） — {'id': 5, 'action': 'ingested', 'severity': 'P0', 'signal_kind': 'metric_alert', 'entity': 'host:go-demo-1', 'service': 'go-demo', 'silenced': True, 'related_changes': 5, 'push': []}
+[PASS] 通用来源 P1 接入 — {'id': 6, 'action': 'ingested', 'severity': 'P1', 'signal_kind': 'manual', 'entity': 'service:order-svc', 'service': 'order-svc', 'silenced': False, 'related_changes': 0, 'push': [{'channel': 'feishu', 'status': 'skipped', 'error': 'no webhook configured'}]}
+[PASS] 确认落库 — {'ok': True, 'id': 1, 'ack_by': 'daming'}
+[PASS] P0 未确认自动升级 — escalated=[7]
+[PASS] 统计接口可用 — open=7 unacked=6
+[PASS] 列表可查 — 7 条 firing
+
+=== 21/21 通过 ===
+
+=== 单测 ===
+.............                                                            [100%]
+13 passed in 0.19s

@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import correlate, db, escalate, normalize, notify, silence, store
+from . import db, escalate, normalize, probe, signals, store
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -27,7 +27,9 @@ async def lifespan(app: FastAPI):
     if settings.autoinit:
         db.init_schema()
     escalate.start()
+    probe.start()
     yield
+    probe.stop()
     escalate.stop()
 
 
@@ -58,60 +60,77 @@ def _ingest(kind: str, payload: dict, source_name: str | None = None) -> dict:
     if kind not in normalize.NORMALIZERS:
         raise HTTPException(status_code=400, detail=f"unsupported source kind: {kind}")
     alerts = normalize.NORMALIZERS[kind](payload)
-    if not alerts:
-        return {"received": 0, "results": []}
-
-    source_id = store.ensure_source(source_name or kind, kind)
-    all_silences = store.active_silences()
-    results = []
-
-    for a in alerts:
-        row, action = store.upsert_alert(source_id, a)
-
-        # D2：新触发的告警才做关联（恢复/重复不再查库）
-        if action == "ingested" and row["status"] == "firing":
-            changes = correlate.find_recent_changes(row.get("service") or "", row.get("environment") or "")
-            if changes:
-                store.set_related_changes(int(row["id"]), changes)
-                row["related_changes"] = changes
-
-        # 静默：matcher 命中则不推（告警本身仍入库）
-        hit = silence.silenced_by(all_silences, row.get("labels") or {})
-        if hit:
-            until = hit["ends_at"]
-            store.set_silenced(int(row["id"]), until, "silence:" + str(hit["id"]), hit.get("reason") or "")
-            row["silenced_until"] = until
-
-        push = []
-        if action in ("ingested", "reopened"):
-            ok, why = notify.should_notify(row, "firing")
-            if ok:
-                push = notify.deliver(row, "firing")
-            else:
-                store.record_notification(int(row["id"]), "route", row["severity"], "skipped", why, {})
-        elif action == "resolved":
-            ok, why = notify.should_notify(row, "resolved")
-            if ok:
-                push = notify.deliver(row, "resolved")
-
-        results.append(
-            {
-                "id": int(row["id"]),
-                "action": action,
-                "severity": row["severity"],
-                "service": row.get("service"),
-                "silenced": bool(row.get("silenced_until")),
-                "related_changes": len(row.get("related_changes") or []),
-                "push": push,
-            }
-        )
-
+    results = signals.process_alerts(source_name or kind, kind, alerts)
     return {"received": len(alerts), "results": results}
 
 
 @app.post("/alert/api/ingest/{kind}", dependencies=[Depends(require_token)])
 def ingest(kind: str, payload: dict[str, Any], source: str | None = Query(default=None)) -> dict:
+    """kind: cloudevents | alertmanager | generic | zabbix
+
+    - cloudevents：云事件总线（阿里云/腾讯云/AWS/Cloudflare）统一格式，按 CE id 幂等
+    - alertmanager：Prometheus/vmalert/Grafana 兼容 webhook
+    - zabbix：Zabbix media type
+    - generic：自建脚本/人工注入，可显式指定 signal_kind 与 entity
+    """
     return _ingest(kind, payload, source)
+
+
+# ---------------- 主动探测（配置驱动） ----------------
+class ProbeBody(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    kind: str = Field(pattern="^(http|tcp|promql)$")
+    config: dict[str, Any] = Field(default_factory=dict)
+    interval_s: int = Field(default=60, ge=5, le=86400)
+    timeout_s: int = Field(default=5, ge=1, le=120)
+    severity: str = Field(default="P1", pattern="^(P0|P1|P2)$")
+    consecutive_fail: int = Field(default=2, ge=1, le=20)
+    consecutive_ok: int = Field(default=1, ge=1, le=20)
+    entity_kind: str = "service"
+    entity_id: str = ""
+    environment: str = ""
+    enabled: bool = True
+
+
+@app.get("/alert/api/probes")
+def list_probes() -> dict:
+    return {"items": probe.list_targets()}
+
+
+@app.post("/alert/api/probes", status_code=201)
+def create_probe(body: ProbeBody) -> dict:
+    try:
+        return probe.create_target(body.model_dump())
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/alert/api/probes/{probe_id}")
+def update_probe(probe_id: int, body: dict[str, Any]) -> dict:
+    row = probe.update_target(probe_id, body)
+    if not row:
+        raise HTTPException(status_code=404, detail="probe not found")
+    return row
+
+
+@app.delete("/alert/api/probes/{probe_id}")
+def delete_probe(probe_id: int) -> dict:
+    if not probe.delete_target(probe_id):
+        raise HTTPException(status_code=404, detail="probe not found")
+    return {"ok": True, "id": probe_id}
+
+
+@app.post("/alert/api/probes/{probe_id}/run")
+def run_probe_now(probe_id: int) -> dict:
+    target = probe.get_target(probe_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="probe not found")
+    return probe.run_target(target)
+
+
+@app.get("/alert/api/probes/{probe_id}/runs")
+def probe_runs(probe_id: int, limit: int = 20) -> dict:
+    return {"items": probe.recent_runs(probe_id, limit)}
 
 
 # ---------------- 查询 ----------------
