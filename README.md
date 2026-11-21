@@ -106,6 +106,39 @@ python -m pytest tests -q
 已授权：`基础设施只读`(2) 三个查询点；`基础设施运维`(3) / `基础设施高危`(4) 全部五个。
 分组：`告警中心`(49, 查询类) 与 `alert:actions`(50, 变更类) —— 读写分开，便于只读角色复用。
 
+## 六点二、告警 → 处置编排（playbook）
+
+把「哪条告警该跑哪个预案」绑起来。ZebraAlert 只负责**点火**，执行/审批/验证/回滚全在 ZebraJob。
+
+```bash
+# 1) 先有一条编排（ZebraJob 里已建好 runbook-p0-demo）
+# 2) 绑定规则
+curl -X POST localhost:4127/alert/api/playbooks -H 'Content-Type: application/json' -d '{
+  "name": "p0-go-demo-cleanup",
+  "match": {"severity": ["P0"], "service": "go-demo"},
+  "job_name": "runbook-p0-demo",
+  "cooldown_minutes": 30
+}'
+```
+
+| 字段 | 说明 |
+|---|---|
+| `match` | `severity`（可数组）/ `service` / `signal_kind` / `name_contains` / `environment`，全部为 AND |
+| `job_name` | ZebraJob 里的任务名（调用 `POST /job/api/jobs/by-name/{name}/run`） |
+| `cooldown_minutes` | 冷却窗口。一次故障会持续重发，没有冷却会把预案跑成风暴 |
+
+**只在 `ingested` / `reopened` 时点火**，`repeated` 不触发。触发结果落 `alert_playbook_runs`（triggered / skipped_cooldown / failed），失败不影响告警入库。
+
+完整链路：
+
+```
+P0 告警入库 → playbook 匹配 → ZebraJob 启动编排
+                → 第 1 步查影响面 → 第 2 步【人工审批挂起】
+                → 批准后继续 → 第 3 步执行并验证 → 记录留痕
+```
+
+实测证据：`docs/evidence/playbook-2026-11-21.txt`。
+
 ## 六点三、主动探测（拉）
 
 被动接入依赖「别人配了告警」。主动探测是第二条腿：平台自己按间隔去查，适合对外 API 存活、

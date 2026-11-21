@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from . import correlate, notify, silence, store
+from . import correlate, notify, playbooks, silence, store
 
 log = logging.getLogger("zebraalert.signals")
 
@@ -50,9 +50,13 @@ def process_alerts(source_name: str, source_kind: str, alerts: list[dict[str, An
             if ok:
                 push = notify.deliver(row, "resolved")
 
+        # 告警 → 处置编排（只在 ingest/reopen 时点火，且受冷却约束）
+        playbook_hits = playbooks.trigger_for(row, action)
+
         results.append(
             {
                 "id": int(row["id"]),
+                "playbooks": playbook_hits,
                 "action": action,
                 "severity": row["severity"],
                 "signal_kind": row.get("signal_kind"),

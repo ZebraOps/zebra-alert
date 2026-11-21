@@ -1,21 +1,17 @@
-INFO:     Started server process [31816]
+INFO:     Started server process [14924]
 INFO:     Waiting for application startup.
-2026-11-21 09:20:16,869 INFO zebraalert.db schema ensured from 001_init.sql, 002_signals.sql, 003_probes.sql, 004_probe_tick_lock.sql
-2026-11-21 09:20:16,869 INFO zebraalert 内置调度已关闭：探测与升级改由 ZebraJob 驱动
+2026-11-21 11:05:21,902 INFO zebraalert.db schema ensured from 001_init.sql, 002_signals.sql, 003_probes.sql, 004_probe_tick_lock.sql, 005_playbooks.sql
+2026-11-21 11:05:21,902 INFO zebraalert 内置调度已关闭：探测与升级改由 ZebraJob 驱动
 INFO:     Application startup complete.
 INFO:     Uvicorn running on http://127.0.0.1:4127 (Press CTRL+C to quit)
-INFO:     127.0.0.1:13320 - "POST /alert/api/escalate/run?minutes=10 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:13322 - "POST /alert/api/probes/tick HTTP/1.1" 200 OK
-INFO:     127.0.0.1:13329 - "POST /alert/api/probes/tick HTTP/1.1" 200 OK
-INFO:     127.0.0.1:13332 - "POST /alert/api/probes/tick HTTP/1.1" 200 OK
-INFO:     127.0.0.1:13364 - "POST /alert/api/probes/tick HTTP/1.1" 200 OK
-INFO:     127.0.0.1:13609 - "POST /alert/api/probes/tick HTTP/1.1" 200 OK
-INFO:     127.0.0.1:4374 - "GET /health HTTP/1.1" 200 OK
-INFO:     127.0.0.1:4377 - "GET /health HTTP/1.1" 200 OK
-INFO:     127.0.0.1:4383 - "POST /alert/api/escalate/run?minutes=10 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:4380 - "POST /alert/api/probes/tick HTTP/1.1" 200 OK
-INFO:     127.0.0.1:4409 - "POST /alert/api/ingest/generic HTTP/1.1" 200 OK
-INFO:     127.0.0.1:4412 - "POST /alert/api/probes/tick HTTP/1.1" 200 OK
-INFO:     127.0.0.1:4414 - "POST /alert/api/escalate/run HTTP/1.1" 200 OK
-INFO:     127.0.0.1:4416 - "POST /alert/api/maintenance/prune?days=30 HTTP/1.1" 200 OK
-INFO:     127.0.0.1:4418 - "GET /alert/api/stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6138 - "POST /alert/api/escalate/run?minutes=10 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:6140 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4430 - "POST /alert/api/playbooks HTTP/1.1" 201 Created
+INFO:     127.0.0.1:4444 - "GET /alert/api/stats HTTP/1.1" 200 OK
+2026-11-21 11:05:49,557 INFO httpx HTTP Request: POST http://127.0.0.1:4128/job/api/jobs/by-name/runbook-p0-demo/run "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:4439 - "POST /alert/api/ingest/generic HTTP/1.1" 200 OK
+INFO:     127.0.0.1:4450 - "POST /alert/api/ingest/generic HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13826 - "POST /alert/api/maintenance/prune?days=30 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13828 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13835 - "POST /alert/api/escalate/run?minutes=10 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:13840 - "POST /alert/api/probes/tick HTTP/1.1" 200 OK

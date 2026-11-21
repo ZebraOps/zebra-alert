@@ -27,6 +27,8 @@ class Settings:
     )
     feishu_webhook: str = os.getenv("ZEBRA_ALERT_FEISHU_WEBHOOK", "").strip()
     feishu_secret: str = os.getenv("ZEBRA_ALERT_FEISHU_SECRET", "").strip()
+    # ZebraJob 地址：告警命中 playbook 时调它启动处置编排（空 = 不触发）
+    job_url: str = os.getenv("ZEBRA_ALERT_JOB_URL", "http://127.0.0.1:4128").rstrip("/")
     # 入站令牌：留空 = 不校验（本地开发）；生产必须配
     ingest_token: str = os.getenv("ZEBRA_ALERT_INGEST_TOKEN", "").strip()
     repeat_minutes: int = _int("ZEBRA_ALERT_REPEAT_MIN", 30)

@@ -1,0 +1,16 @@
+=== 告警 → 处置编排（playbook）闭环验收 2026-11-21 ===
+
+1) 绑定：P0 + service=go-demo → runbook-p0-demo（冷却 30 分钟）
+ id |        name        |                   match                    |    job_name     | cooldown_minutes | fired 
+----+--------------------+--------------------------------------------+-----------------+------------------+-------
+  1 | p0-go-demo-cleanup | {"service": "go-demo", "severity": ["P0"]} | runbook-p0-demo |               30 | t
+(1 row)
+
+
+2) 灌 P0 告警 → 自动点火，编排停在审批
+triggered alert#15 runbook-p0-demo 
+
+3) 同一条告警再灌（repeated）→ 不再点火（冷却 + 只在 ingest/reopen 触发）
+
+4) 编排执行记录（审批通过后）
+run 1922 success steps=3

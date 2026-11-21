@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import db, escalate, normalize, probe, signals, store
+from . import db, escalate, normalize, playbooks, probe, signals, store
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -219,6 +219,40 @@ def create_silence(body: GlobalSilenceBody) -> dict:
 def prune(days: int = Query(default=30, ge=1, le=3650)) -> dict:
     """数据生命周期：清理已恢复告警与执行记录。由 ZebraJob 的 alert.prune 定时调用。"""
     return store.prune(days)
+
+
+# ---------------- 处置编排（playbook） ----------------
+class PlaybookBody(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    match: dict[str, Any] = Field(default_factory=dict)
+    job_name: str
+    cooldown_minutes: int = Field(default=30, ge=0, le=10080)
+    enabled: bool = True
+
+
+@app.get("/alert/api/playbooks")
+def list_playbooks() -> dict:
+    return {"items": playbooks.list_playbooks()}
+
+
+@app.post("/alert/api/playbooks", status_code=201)
+def create_playbook(body: PlaybookBody) -> dict:
+    try:
+        return playbooks.create_playbook(body.model_dump())
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/alert/api/playbooks/{playbook_id}")
+def delete_playbook(playbook_id: int) -> dict:
+    if not playbooks.delete_playbook(playbook_id):
+        raise HTTPException(status_code=404, detail="playbook not found")
+    return {"ok": True, "id": playbook_id}
+
+
+@app.get("/alert/api/playbook-runs")
+def playbook_runs(limit: int = Query(default=50, ge=1, le=500)) -> dict:
+    return {"items": playbooks.recent_runs(limit)}
 
 
 @app.get("/alert/api/stats")
