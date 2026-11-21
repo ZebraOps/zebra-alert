@@ -11,11 +11,13 @@ ALTER TABLE alerts ADD COLUMN IF NOT EXISTS source_ref  jsonb NOT NULL DEFAULT '
 CREATE INDEX IF NOT EXISTS idx_alerts_entity ON alerts (entity_kind, entity_id, last_seen_at DESC);
 
 -- 新的来源种类白名单（原来的 CHECK 只允许三种）
+-- 注意：这里必须包含后续迁移（003 的 probe）会用到的值，
+-- 否则老库已有 probe 行时，重放 002 会因约束校验失败导致服务起不来（踩过一次）
 DO $$
 BEGIN
     ALTER TABLE alert_source DROP CONSTRAINT IF EXISTS alert_source_kind_check;
     ALTER TABLE alert_source ADD CONSTRAINT alert_source_kind_check
-        CHECK (kind IN ('alertmanager', 'generic', 'zabbix', 'cloudevents'));
+        CHECK (kind IN ('alertmanager', 'generic', 'zabbix', 'cloudevents', 'probe'));
 END $$;
 
 INSERT INTO alert_source (name, kind) VALUES ('cloudevents', 'cloudevents')

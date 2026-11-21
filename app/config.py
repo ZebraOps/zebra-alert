@@ -33,6 +33,9 @@ class Settings:
     escalate_minutes: int = _int("ZEBRA_ALERT_ESCALATE_MIN", 10)
     correlate_hours: int = _int("ZEBRA_ALERT_CORRELATE_HOURS", 6)
     autoinit: bool = os.getenv("ZEBRA_ALERT_AUTOINIT", "0").strip() in ("1", "true", "yes")
+    # 内置线程调度（探测 tick / 升级扫描）。
+    # 接 ZebraJob 后置 0：由统一调度器 HTTP 驱动，避免两套调度各跑一次。
+    internal_scheduler: bool = os.getenv("ZEBRA_ALERT_INTERNAL_SCHED", "1").strip() in ("1", "true", "yes")
     routes_raw: str = os.getenv(
         "ZEBRA_ALERT_ROUTES",
         '{"P0":{"targets":["feishu"],"at_all":true},"P1":{"targets":["feishu"]},"P2":{"targets":[]}}',

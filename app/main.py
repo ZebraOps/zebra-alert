@@ -26,11 +26,15 @@ log = logging.getLogger("zebraalert")
 async def lifespan(app: FastAPI):
     if settings.autoinit:
         db.init_schema()
-    escalate.start()
-    probe.start()
+    if settings.internal_scheduler:
+        escalate.start()
+        probe.start()
+    else:
+        log.info("内置调度已关闭：探测与升级改由 ZebraJob 驱动")
     yield
-    probe.stop()
-    escalate.stop()
+    if settings.internal_scheduler:
+        probe.stop()
+        escalate.stop()
 
 
 app = FastAPI(title="ZebraAlert", version="0.1.0", lifespan=lifespan)
@@ -220,6 +224,16 @@ def prune(days: int = Query(default=30, ge=1, le=3650)) -> dict:
 @app.get("/alert/api/stats")
 def stats() -> dict:
     return store.stats()
+
+
+@app.post("/alert/api/probes/tick")
+def probes_tick(limit: int = Query(default=20, ge=1, le=200)) -> dict:
+    """由 ZebraJob 定时驱动：执行到期探测目标。
+
+    ZebraAlert 不再自己起线程（ZEBRA_ALERT_INTERNAL_SCHED=0），
+    执行历史统一落在 ZebraJob 的 job_runs 里，「这一轮到底跑没跑」可查。
+    """
+    return probe.tick_once(limit)
 
 
 @app.post("/alert/api/escalate/run")

@@ -43,7 +43,9 @@
 | POST | `/alert/api/alerts/{id}/silence` | `{"minutes":60,"reason":"...","actor":"..."}` |
 | POST | `/alert/api/silences` | 全局静默：`{"matchers":[{"name":"service","value":"go-demo"}],"minutes":30}` |
 | GET | `/alert/api/stats` | 未恢复/未确认/静默数 + 24h 按严重度统计 |
-| POST | `/alert/api/escalate/run?minutes=10` | 手动跑一次升级扫描（运维/测试用） |
+| POST | `/alert/api/escalate/run?minutes=10` | 跑一次升级扫描（也由 ZebraJob 定时调用） |
+| POST | `/alert/api/probes/tick` | 执行一轮到期探测（由 ZebraJob 每 5s 调用） |
+| POST | `/alert/api/maintenance/prune?days=30` | 清理已恢复告警/事件/通知/探测记录（数据 TTL） |
 | POST | `/alert/api/ingest/cloudevents` | CloudEvents 1.0（云事件总线统一格式，按 CE `id` 幂等） |
 | GET/POST | `/alert/api/probes` | 探测目标列表 / 新建 |
 | PATCH/DELETE | `/alert/api/probes/{id}` | 修改 / 删除（改完下一轮 tick 生效，不用重启） |
@@ -65,6 +67,7 @@
 | `ZEBRA_ALERT_CORRELATE_HOURS` | 6 | 关联变更的时间窗口 |
 | `ZEBRA_ALERT_ROUTES` | 见 `config.py` | 严重度 → 通道路由（JSON） |
 | `ZEBRA_ALERT_AUTOINIT` | 0 | 启动时自动建表 |
+| `ZEBRA_ALERT_INTERNAL_SCHED` | 1 | 内置线程调度（探测/升级）。接 ZebraJob 后置 **0**，改由 `POST /alert/api/probes/tick` 与 `/escalate/run` 驱动 |
 
 ## 五、跑起来
 

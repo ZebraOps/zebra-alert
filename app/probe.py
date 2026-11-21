@@ -171,7 +171,8 @@ def run_target(target: dict, now: datetime | None = None) -> dict:
         if res:
             with conn() as c, c.cursor() as cur:
                 cur.execute("UPDATE probe_targets SET alert_id=%s WHERE id=%s", (res[0]["id"], target["id"]))
-        fired = bool(res)
+        # fired 只表示「本轮新产生/重开了告警」，重复送达不算，否则每轮都报 fired 会误导演读
+        fired = any(r["action"] in ("ingested", "reopened") for r in res)
 
     # 连胜到阈值 → 关信号
     if ok and ok_streak >= int(target["consecutive_ok"]) and alert_id:
@@ -223,14 +224,36 @@ def _dict_cursor():
     return psycopg2.extras.RealDictCursor
 
 
-def _try_lock() -> bool:
+TICK_LEASE = "probe-tick"
+TICK_LEASE_TTL = 60  # 秒：一轮 tick 正常几秒内结束，留足余量
+
+
+def _acquire_tick_lease() -> bool:
+    """租约锁：比 advisory lock 安全（后者是会话级，连接回池后不会释放 → 锁泄漏）。"""
+    import socket
+
+    holder = f"{socket.gethostname()}-{__import__('os').getpid()}"
     with conn() as c, c.cursor() as cur:
-        cur.execute("SELECT pg_try_advisory_lock(%s)", (_ADVISORY_LOCK,))
-        return bool(cur.fetchone()[0])
+        cur.execute(
+            """INSERT INTO probe_tick_lease (name, holder, expires_at)
+               VALUES (%s, %s, now() + (%s || ' seconds')::interval)
+               ON CONFLICT (name) DO UPDATE
+                 SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+                 WHERE probe_tick_lease.expires_at < now() OR probe_tick_lease.holder = EXCLUDED.holder
+               RETURNING holder""",
+            (TICK_LEASE, holder, TICK_LEASE_TTL),
+        )
+        row = cur.fetchone()
+        return bool(row and row[0] == holder)
+
+
+def _release_tick_lease() -> None:
+    with conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE probe_tick_lease SET expires_at = now() WHERE name = %s", (TICK_LEASE,))
 
 
 def _tick() -> list[dict]:
-    if not _try_lock():
+    if not _acquire_tick_lease():
         return []
     out = []
     for target in due_targets():
@@ -239,6 +262,25 @@ def _tick() -> list[dict]:
         except Exception as exc:  # noqa: BLE001 —— 单个目标出错不能停掉调度
             log.warning("探测 %s 执行失败: %s", target.get("name"), exc)
     return out
+
+
+def tick_once(limit: int = 20) -> dict:
+    """执行一轮到期探测（供外部调度器调用）。拿不到租约说明上一轮还没跑完，直接返回。"""
+    if not _acquire_tick_lease():
+        return {"ran": 0, "skipped": "locked", "fired": [], "resolved": []}
+    ran, fired, resolved = 0, [], []
+    for target in due_targets()[:limit]:
+        try:
+            r = run_target(target)
+            ran += 1
+            if r["fired"]:
+                fired.append(r["target"])
+            if r["resolved"]:
+                resolved.append(r["target"])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("探测 %s 执行失败: %s", target.get("name"), exc)
+    _release_tick_lease()
+    return {"ran": ran, "skipped": "", "fired": fired, "resolved": resolved}
 
 
 def _loop(interval: float = 5.0) -> None:
