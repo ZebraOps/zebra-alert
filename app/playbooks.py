@@ -121,6 +121,10 @@ def trigger_for(row: dict, action: str) -> list[dict]:
             "severity": row.get("severity"),
             "service": row.get("service"),
             "entity": f"{row.get('entity_kind')}:{row.get('entity_id')}",
+            "entity_kind": row.get("entity_kind") or "",
+            "entity_id": row.get("entity_id") or "",
+            "environment": row.get("environment") or "",
+            "signal_kind": row.get("signal_kind") or "",
             "summary": row.get("summary"),
         }
         try:
