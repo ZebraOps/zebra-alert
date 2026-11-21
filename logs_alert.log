@@ -1,0 +1,8 @@
+INFO:     Started server process [31564]
+INFO:     Waiting for application startup.
+2026-11-21 08:02:28,938 INFO zebraalert.db schema ensured from 001_init.sql, 002_signals.sql, 003_probes.sql
+2026-11-21 08:02:28,939 INFO zebraalert.escalate 升级扫描已启动（30s 一次）
+2026-11-21 08:02:28,939 INFO zebraalert.probe 探测调度已启动（5s 一次 tick）
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:4127 (Press CTRL+C to quit)
+INFO:     127.0.0.1:9662 - "GET /health HTTP/1.1" 200 OK

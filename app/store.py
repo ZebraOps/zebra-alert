@@ -233,3 +233,27 @@ def add_silence(matchers: list[dict], ends_at: datetime, reason: str, actor: str
             (Json(matchers), ends_at, reason, actor),
         )
         return int(cur.fetchone()[0])
+
+
+# ---- 维护：数据生命周期（TTL）----
+def prune(days: int = 30) -> dict:
+    """清理过期数据。保留未恢复告警与 24h 内的所有记录。
+
+    取舍：已恢复的告警按天清理，未恢复的永不自动删（那是「还没处理的问题」）。
+    """
+    days = max(1, int(days))
+    with conn() as c, c.cursor() as cur:
+        cur.execute(
+            """DELETE FROM alerts
+               WHERE status='resolved'
+                 AND COALESCE(ends_at, updated_at) < now() - (%s || ' days')::interval""",
+            (days,),
+        )
+        alerts = cur.rowcount
+        cur.execute("DELETE FROM alert_events WHERE at < now() - (%s || ' days')::interval", (days,))
+        events = cur.rowcount
+        cur.execute("DELETE FROM alert_notifications WHERE created_at < now() - (%s || ' days')::interval", (days,))
+        notes = cur.rowcount
+        cur.execute("DELETE FROM probe_runs WHERE started_at < now() - (%s || ' days')::interval", (days,))
+        runs = cur.rowcount
+    return {"alerts": alerts, "events": events, "notifications": notes, "probe_runs": runs, "days": days}

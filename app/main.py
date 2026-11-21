@@ -211,6 +211,12 @@ def create_silence(body: GlobalSilenceBody) -> dict:
     return {"ok": True, "id": sid, "ends_at": until.isoformat()}
 
 
+@app.post("/alert/api/maintenance/prune")
+def prune(days: int = Query(default=30, ge=1, le=3650)) -> dict:
+    """数据生命周期：清理已恢复告警与执行记录。由 ZebraJob 的 alert.prune 定时调用。"""
+    return store.prune(days)
+
+
 @app.get("/alert/api/stats")
 def stats() -> dict:
     return store.stats()

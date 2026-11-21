@@ -37,3 +37,6 @@ INFO:     127.0.0.1:9009 - "POST /alert/api/ingest/generic HTTP/1.1" 200 OK
 INFO:     127.0.0.1:9012 - "POST /alert/api/escalate/run?minutes=10 HTTP/1.1" 200 OK
 INFO:     127.0.0.1:9014 - "GET /alert/api/stats HTTP/1.1" 200 OK
 INFO:     127.0.0.1:9016 - "GET /alert/api/alerts?status=firing&limit=20 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9430 - "GET /alert/api/probes HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9432 - "GET /alert/api/alerts/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:9434 - "GET /alert/api/probes/1/runs?limit=8 HTTP/1.1" 200 OK
