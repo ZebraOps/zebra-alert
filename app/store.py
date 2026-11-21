@@ -14,6 +14,10 @@ from psycopg2.extras import Json, RealDictCursor
 
 from .db import conn
 
+# 抖动判定：30 分钟内至少 3 次「恢复→再触发」即视为抖动
+FLAP_WINDOW_SECONDS = 30 * 60
+FLAP_THRESHOLD = 3
+
 
 def ensure_source(name: str, kind: str) -> int:
     with conn() as c, c.cursor() as cur:
@@ -82,14 +86,23 @@ def upsert_alert(source_id: int, a: dict) -> tuple[dict, str]:
                 else:
                     action = "resolved"
                     cur.execute(
-                        """UPDATE alerts SET status='resolved', ends_at=%s, last_seen_at=%s, updated_at=%s
+                        """UPDATE alerts SET status='resolved', ends_at=%s, last_seen_at=%s, updated_at=%s,
+                                  last_resolved_at=%s
                            WHERE id=%s""",
-                        (a["ends_at"] or now, now, now, row["id"]),
+                        (a["ends_at"] or now, now, now, now, row["id"]),
                     )
             else:
                 action = "reopened" if row["status"] == "resolved" else "repeated"
+                # 短时间内反复恢复又触发 = 抖动：累计翻转次数，超过 3 次标记 flapping
+                flips = int(row.get("flip_count") or 0)
+                if action == "reopened" and row.get("last_resolved_at"):
+                    if (now - row["last_resolved_at"]).total_seconds() <= FLAP_WINDOW_SECONDS:
+                        flips += 1
+                    else:
+                        flips = 1  # 隔得久了重新计数，抖动标记会自然消退
                 cur.execute(
-                    """UPDATE alerts SET signal_kind=COALESCE(NULLIF(%s,''), signal_kind),
+                    """UPDATE alerts SET flip_count=%s, flapping=(%s >= %s),
+                              signal_kind=COALESCE(NULLIF(%s,''), signal_kind),
                               entity_kind=COALESCE(NULLIF(%s,''), entity_kind),
                               entity_id=COALESCE(NULLIF(%s,''), entity_id),
                               status='firing', severity=%s, summary=%s, description=%s,
@@ -99,7 +112,8 @@ def upsert_alert(source_id: int, a: dict) -> tuple[dict, str]:
                               escalated_at=CASE WHEN %s = 'reopened' THEN NULL ELSE escalated_at END,
                               updated_at=%s
                        WHERE id=%s""",
-                    (a.get("signal_kind") or "", a.get("entity_kind") or "", a.get("entity_id") or "",
+                    (flips, flips, FLAP_THRESHOLD,
+                     a.get("signal_kind") or "", a.get("entity_kind") or "", a.get("entity_id") or "",
                      a["severity"], a["summary"], a["description"], Json(a["labels"]),
                      Json(a["annotations"]), now, action, action, action, now, row["id"]),
                 )

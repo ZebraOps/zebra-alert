@@ -1,0 +1,21 @@
+=== 抖动抑制 + 每日摘要验收 2026-11-21 ===
+
+1) 制造抖动：同一告警 触发→恢复 循环 3 轮
+   round0 fire=ingested  resolve=resolved
+   round1 fire=reopened  resolve=resolved
+   round2 fire=reopened  resolve=resolved
+   final  fire=reopened
+
+2) 落库状态：flip_count=3  flapping=True  status=firing
+
+3) 推送被抑制：route/skipped，原因 'flapping'（不再打扰值班）
+
+4) 每日摘要（dry 模式）：
+   count=2
+   📋 告警摘要（近 24 小时）：抖动 1 条 · P2 1 条
+   __抖动（建议修规则，不是逐条处理）__
+   - flap-svc/prod FlapDemoRule：翻转 3 次，重复 4 次
+   __P2（趋势/容量类）__
+   - zebrajob/- JobFailed: approval-demo：重复 1 次
+
+5) 单测 14/14（新增：flapping 抑制推送、恢复仍推）

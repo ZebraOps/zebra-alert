@@ -41,6 +41,10 @@ def should_notify(row: dict, kind: str) -> tuple[bool, str]:
     """kind: firing | resolved | escalated"""
     if row.get("silenced_until") and row["silenced_until"] > datetime.now(timezone.utc):
         return False, "silenced"
+    # 抖动：反复恢复又触发的告警不再立即推，只进每日摘要。
+    # 理由：抖动告警的处置方式不是「再推一次」，而是「去修那条规则」。
+    if row.get("flapping") and kind != "resolved":
+        return False, "flapping"
     # P2 不进即时推送：先判 defer，再看路由（历史上这里判反了，P2 会被判成 no-route）
     if row["severity"] == "P2" and kind != "resolved":
         return False, "P2-deferred-to-digest"

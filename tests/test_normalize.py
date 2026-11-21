@@ -172,3 +172,13 @@ def test_entity_priority():
     assert normalize.derive_entity({"pod": "go-demo-7d9-x2"}, "go-demo") == ("pod", "go-demo-7d9-x2")
     assert normalize.derive_entity({"instance": "10.0.0.11:8080"}, "go-demo") == ("host", "10.0.0.11")
     assert normalize.derive_entity({}, "go-demo") == ("service", "go-demo")
+
+
+def test_flapping_suppresses_push():
+    # 抖动告警不再立即推送，只进摘要
+    row = {"severity": "P1", "silenced_until": None, "notified_at": None, "flapping": True}
+    ok, why = notify.should_notify(row, "firing")
+    assert ok is False and why == "flapping"
+    # 恢复事件仍然要推（「好了」这个信息有价值，且不会造成刷屏）
+    ok2, _ = notify.should_notify(row, "resolved")
+    assert ok2 is True

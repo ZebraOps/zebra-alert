@@ -266,6 +266,48 @@ def playbook_runs(limit: int = Query(default=50, ge=1, le=500)) -> dict:
     return {"items": playbooks.recent_runs(limit)}
 
 
+# ---------------- 每日摘要（P2 + 抖动） ----------------
+@app.post("/alert/api/digest/send")
+def send_digest(hours: int = Query(default=24, ge=1, le=168),
+                dry: bool = Query(default=False)) -> dict:
+    """把 P2 与抖动告警汇总成一条消息，替代逐条推送。
+
+    dry=1 只返回将要发送的文本（排障/验收用），不真的发。
+    """
+    with db.conn() as c, c.cursor() as cur:
+        cur.execute(
+            """SELECT id, name, service, environment, severity, status, repeat_count, flip_count
+               FROM alerts
+               WHERE last_seen_at > now() - (%s || ' hours')::interval
+                 AND status = 'firing'
+                 AND (severity = 'P2' OR flapping)
+               ORDER BY flapping DESC, severity, last_seen_at DESC
+               LIMIT 60""",
+            (hours,),
+        )
+        rows = cur.fetchall()
+    if not rows:
+        return {"count": 0, "sent": False, "text": ""}
+
+    flappy = [r for r in rows if r[7] and int(r[7]) >= 3]
+    quiet = [r for r in rows if not (r[7] and int(r[7]) >= 3)]
+    lines = [f"📋 **告警摘要（近 {hours} 小时）**：抖动 {len(flappy)} 条 · P2 {len(quiet)} 条"]
+    if flappy:
+        lines.append("__抖动（建议修规则，不是逐条处理）__")
+        for r in flappy[:10]:
+            lines.append(f"- {r[2] or '-'}/{r[3] or '-'} {r[1]}：翻转 {r[7]} 次，重复 {r[6]} 次")
+    if quiet:
+        lines.append("__P2（趋势/容量类）__")
+        for r in quiet[:10]:
+            lines.append(f"- {r[2] or '-'}/{r[3] or '-'} {r[1]}：重复 {r[6]} 次")
+    text = "\n".join(lines)
+
+    if dry:
+        return {"count": len(rows), "sent": False, "text": text}
+    ok, err = notify.send_feishu(text)
+    return {"count": len(rows), "sent": ok, "error": err, "text": text}
+
+
 @app.get("/alert/api/stats")
 def stats() -> dict:
     return store.stats()
