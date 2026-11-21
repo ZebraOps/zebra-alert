@@ -308,6 +308,12 @@ def send_digest(hours: int = Query(default=24, ge=1, le=168),
     return {"count": len(rows), "sent": ok, "error": err, "text": text}
 
 
+@app.get("/alert/api/noise")
+def noise(hours: int = Query(default=24, ge=1, le=720), limit: int = Query(default=10, ge=1, le=50)) -> dict:
+    """噪声排名：按翻转次数与重复次数排序，用来找「该去修的那条规则」。"""
+    return {"items": store.noise_top(hours, limit), "hours": hours}
+
+
 @app.get("/alert/api/stats")
 def stats() -> dict:
     return store.stats()

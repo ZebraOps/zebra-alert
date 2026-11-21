@@ -271,3 +271,22 @@ def prune(days: int = 30) -> dict:
         cur.execute("DELETE FROM probe_runs WHERE started_at < now() - (%s || ' days')::interval", (days,))
         runs = cur.rowcount
     return {"alerts": alerts, "events": events, "notifications": notes, "probe_runs": runs, "days": days}
+
+
+def noise_top(hours: int = 24, limit: int = 10) -> list[dict]:
+    """噪声排名：谁在反复报。判断标准不是「报得多」，而是「翻转多 / 重复多」。"""
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """SELECT service, name, severity,
+                      count(*)              AS occurrences,
+                      sum(repeat_count)     AS total_signals,
+                      sum(flip_count)       AS total_flips,
+                      bool_or(flapping)     AS ever_flapping
+               FROM alerts
+               WHERE last_seen_at > now() - (%s || ' hours')::interval
+               GROUP BY service, name, severity
+               ORDER BY sum(flip_count) DESC, sum(repeat_count) DESC
+               LIMIT %s""",
+            (max(1, int(hours)), max(1, min(limit, 50))),
+        )
+        return [dict(r) for r in cur.fetchall()]

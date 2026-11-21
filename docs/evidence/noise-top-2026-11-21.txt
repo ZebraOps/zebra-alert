@@ -1,0 +1,16 @@
+=== 噪声排名 + 执行记录 TTL 验收 2026-11-21 ===
+
+1) 噪声排名 GET /alert/api/noise?hours=24（按翻转次数排序）：
+   P1 FlapDemoRule            svc=flap-svc   flips=3  signals=4    flap=True
+   P1 JobFailed: probe.tick   svc=zebrajob   flips=0  signals=446
+   P1 JobFailed: bad-target   svc=zebrajob   flips=0  signals=102
+   P1 JobFailed: health.ping  svc=zebrajob   flips=0  signals=45
+   P0 HighErrorRate           svc=go-demo    flips=0  signals=5
+
+   注：probe.tick 的 446 次重复来自本次开发过程中反复重启服务——
+   正是「重启把 forbid 任务卡住 → 每轮 skip → 记一次失败」的真实噪声。
+
+2) 执行记录 TTL（jobruns.prune, cron 30 3 * * *，保留 30 天）：
+   插入 1 条 60 天前的 success 记录 → 手动触发 → output={'job_runs': 1, 'job_approvals': 0, 'days': 30}
+   复查：started_at < now()-30d 的记录数 1 → 0
+   blocked（等审批）与 running（在跑）不删——删了会让人以为流程消失
