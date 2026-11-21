@@ -192,7 +192,12 @@ def normalize_generic(payload: dict) -> list[dict]:
                 "starts_at": starts_at,
                 "ends_at": ends_at,
                 "status": "resolved" if status == "resolved" else "firing",
-                "fingerprint": str(item.get("fingerprint") or fingerprint(["generic", name, service, environment])),
+                # 指纹必须包含实体：两台机器都报 NodeDown 时，没有 entity 会被合并成一条，
+                # 于是「node-2 挂了」被并进「node-1 挂了」，连带抑制关系全错。实测踩过。
+                "fingerprint": str(
+                    item.get("fingerprint")
+                    or fingerprint(["generic", name, service, environment, entity_kind, entity_id])
+                ),
             }
         )
     return out
@@ -232,7 +237,10 @@ def normalize_zabbix(payload: dict) -> list[dict]:
                 "starts_at": starts_at,
                 "ends_at": ends_at,
                 "status": "resolved" if status in ("ok", "resolved") else "firing",
-                "fingerprint": str(item.get("fingerprint") or fingerprint(["zabbix", name, service, env])),
+                "fingerprint": str(
+                    item.get("fingerprint")
+                    or fingerprint(["zabbix", name, service, env, entity_kind, entity_id])
+                ),
             }
         )
     return out

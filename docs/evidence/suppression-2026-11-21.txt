@@ -1,0 +1,24 @@
+=== 父告警抑制子告警 验收 2026-11-21 ===
+
+规则：父 entity_kind∈{host,node,cluster} 且 firing；子 labels.host/node == 父 entity_id（实体不同）
+
+场景A 父先到：
+  1) NodeDown P0 labels{host:node-4}        -> id 27 (entity host:node-4)
+  2) PodCrash-a P1 labels{host:node-4,pod:a-1} -> id 28 suppressed_by=27 ✅
+
+场景B 子先到（关键）：
+  1) PodCrash-b P1 labels{host:node-5,pod:b-1} -> id 29（此时无父）
+  2) NodeDown P0 labels{host:node-5}        -> id 30
+     → 父到达时补压，id 29 suppressed_by=30 ✅
+     → 父详情 suppressed_children=1
+
+场景C 父恢复：
+  NodeDown resolved -> 子 29 suppressed_by=NULL，status=firing ✅
+  并重新走一次推送（本地无 webhook，记录 feishu/skipped: no webhook configured）
+
+通知：被抑制的子告警通知记录 route/skipped，原因 suppressed_by_parent（不打扰值班）
+
+单测：20/20（新增 test_suppress.py 6 条：host/node 标签匹配、无标签不抑制、不同主机不抑制、不自压、取最严重父）
+
+附带修掉：通用/ Zabbix 摄入指纹不含实体 → 两台机器的同名告警被合并，
+          node-2 覆盖 node-1（实测复现）。指纹改为含 entity_kind:entity_id。

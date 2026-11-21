@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from . import correlate, notify, playbooks, silence, store
+from . import correlate, notify, playbooks, silence, store, suppress
 
 log = logging.getLogger("zebraalert.signals")
 
@@ -23,6 +23,9 @@ def process_alerts(source_name: str, source_kind: str, alerts: list[dict[str, An
     all_silences = store.active_silences()
     results: list[dict] = []
 
+    # 父告警抑制：父先到就压住后到的子；子先到也由这里补压（库里已有父）
+    parents: list[dict] | None = None
+
     for a in alerts:
         row, action = store.upsert_alert(source_id, a)
 
@@ -32,6 +35,20 @@ def process_alerts(source_name: str, source_kind: str, alerts: list[dict[str, An
             if changes:
                 store.set_related_changes(int(row["id"]), changes)
                 row["related_changes"] = changes
+
+        # 父告警抑制判定（先于推送：被抑制的子告警不单独通知）
+        if row["status"] == "firing" and not row.get("suppressed_by"):
+            if parents is None:
+                parents = store.firing_parents()
+            parent = suppress.match_parent(row, parents)
+            if parent:
+                store.set_suppressed(int(row["id"]), int(parent["id"]))
+                row["suppressed_by"] = parent["id"]
+        # 反过来：这条本身就是父告警时，补压已经在响的子告警（pod 先报、节点后报很常见）
+        if row["status"] == "firing" and not row.get("suppressed_by"):
+            swept = suppress.sweep_for_parent(row)
+            if swept:
+                row["suppressed_children"] = swept
 
         hit = silence.silenced_by(all_silences, row.get("labels") or {})
         if hit:
@@ -51,7 +68,16 @@ def process_alerts(source_name: str, source_kind: str, alerts: list[dict[str, An
                 push = notify.deliver(row, "resolved")
 
         # 告警 → 处置编排（只在 ingest/reopen 时点火，且受冷却约束）
-        playbook_hits = playbooks.trigger_for(row, action)
+        playbook_hits = [] if row.get("suppressed_by") else playbooks.trigger_for(row, action)
+
+        # 父级恢复：释放它压住的子告警，仍然 firing 的重新推一次（那才是要处理的那条）
+        if action == "resolved" and (row.get("entity_kind") or "") in suppress.PARENT_KINDS:
+            for child in suppress.release(int(row["id"])):
+                ok, why = notify.should_notify(child, "firing")
+                if ok:
+                    notify.deliver(child, "firing")
+                else:
+                    store.record_notification(int(child["id"]), "route", child.get("severity") or "", "skipped", why, {})
 
         results.append(
             {

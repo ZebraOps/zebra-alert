@@ -175,6 +175,11 @@ def get_alert(alert_id: int) -> dict:
                   for a, b, c_, d, e in cur.fetchall()]
     row["events"] = events
     row["notifications"] = notes
+    if row.get("suppressed_by"):
+        parent = store.get_alert(int(row["suppressed_by"]))
+        row["suppressed_by_name"] = (parent or {}).get("name")
+    else:
+        row["suppressed_children"] = store.suppressed_count(int(row["id"]))
     row["playbook_runs"] = pbruns
     return row
 

@@ -290,3 +290,58 @@ def noise_top(hours: int = 24, limit: int = 10) -> list[dict]:
             (max(1, int(hours)), max(1, min(limit, 50))),
         )
         return [dict(r) for r in cur.fetchall()]
+
+
+# ---- 父告警抑制子告警 ----
+def firing_parents() -> list[dict]:
+    """库里正在 firing 的父级告警（host / node / cluster）。"""
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """SELECT id, name, severity, entity_kind, entity_id, status
+               FROM alerts
+               WHERE status='firing' AND entity_kind IN ('host','node','cluster')
+               ORDER BY CASE severity WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 ELSE 2 END
+               LIMIT 200"""
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def set_suppressed(alert_id: int, parent_id: int) -> None:
+    with conn() as c, c.cursor() as cur:
+        cur.execute(
+            "UPDATE alerts SET suppressed_by=%s, suppressed_at=now(), updated_at=now() WHERE id=%s",
+            (parent_id, alert_id),
+        )
+
+
+def release_suppressed(parent_id: int) -> list[dict]:
+    """父恢复后释放子告警，返回释放的行。"""
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """UPDATE alerts SET suppressed_by=NULL, suppressed_at=NULL, updated_at=now()
+               WHERE suppressed_by=%s AND status='firing'
+               RETURNING *""",
+            (parent_id,),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def suppressed_count(parent_id: int) -> int:
+    """父告警当前压住了多少条子告警（用于消息与页面）。"""
+    with conn() as c, c.cursor() as cur:
+        cur.execute("SELECT count(*) FROM alerts WHERE suppressed_by=%s AND status='firing'", (parent_id,))
+        row = cur.fetchone()
+        return int(row[0]) if row else 0
+
+
+def firing_children_of(host_id: str) -> list[dict]:
+    """标签里指向该 host 的、正在 firing 的告警（排除父自身）。"""
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """SELECT * FROM alerts
+               WHERE status='firing' AND suppressed_by IS NULL
+                 AND (labels->>'host' = %s OR labels->>'node' = %s OR labels->>'cluster' = %s)
+                 AND NOT (entity_kind IN ('host','node','cluster') AND entity_id = %s)""",
+            (host_id, host_id, host_id, host_id),
+        )
+        return [dict(r) for r in cur.fetchall()]

@@ -139,6 +139,39 @@ P0 告警入库 → playbook 匹配 → ZebraJob 启动编排
 
 实测证据：`docs/evidence/playbook-2026-11-21.txt`。
 
+## 六点五、父告警抑制子告警
+
+一台宿主机挂了，它下面的 pod、服务、探针会同时炸出几十条。值班要的不是 60 条
+「各自都在报」，而是 1 条「这个节点挂了，连带 59 条」。
+
+| 角色 | 判定 |
+|---|---|
+| 父 | `entity_kind ∈ {host, node, cluster}` 且 firing |
+| 子 | `labels.host / labels.node` 等于父的 `entity_id`，且实体不同 |
+
+三条行为：
+
+1. **子告警不丢弃，只标 `suppressed_by`**：仍然入库、可查、可关联变更，只是不单独推送。
+2. **父恢复后自动释放**，仍然 firing 的子告警会重新推一次——那才是真正要处理的那条。
+3. **没有标签就不抑制**：误抑制会让人漏掉真故障，比多推几条严重得多。
+
+实测（三个场景）：
+
+```
+A 父先到：NodeDown(node-4) → PodCrash(node-4,pod=a-1)   suppressed_by=27 ✅
+B 子先到：PodCrash(node-5) → 随后 NodeDown(node-5)      suppressed_by=30 ✅（父到达时补压）
+C 父恢复：NodeDown(node-5) resolved → 子释放            suppressed_by=NULL ✅ 并重新推送
+```
+
+A/B 两个方向都必须支持：真实故障里 pod 先报、节点后报很常见，只做「父先到」等于
+漏掉一半场景。
+
+### 顺带修掉的一个隐患
+
+通用摄入的指纹原本是 `name + service + environment`——**不含实体**。于是
+两台机器同时报 `NodeDown` 会被合并成同一条，`node-2 挂了` 直接覆盖 `node-1 挂了`，
+连带整条抑制关系都是错的（实测复现）。现在指纹带上 `entity_kind:entity_id`。
+
 ## 六点四、抖动抑制与每日摘要
 
 **抖动（flapping）**：同一条告警在 30 分钟内「恢复 → 再触发」≥3 次，标记 `flapping`。
