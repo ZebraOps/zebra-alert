@@ -103,3 +103,42 @@ def test_shifts_between_daily_rotation():
     shifts = routing.shifts_between(rot, d0, d0 + timedelta(days=1))
     # 24h 轮换：一天内只有一个班次跨进来，成员是当时值班的人
     assert len(shifts) <= 2 and all(s["member"] in ("a", "b") for s in shifts)
+
+
+def test_week_rotation_changes_on_handoff_day():
+    """每周一换：09:00 交接，起始 2026-11-02（周一）。"""
+    rot = {"name": "sre", "members": ["a", "b"], "start_date": "2026-11-02",
+           "handoff_time": "09:00", "period_unit": "week", "period_count": 1}
+    # 北京 2026-11-08 08:00（仍是第 0 周）
+    assert routing.current_oncall(rot, _utc(2026, 11, 8, 0, 0))["member"] == "a"
+    # 北京 2026-11-09 10:00（第 1 周）
+    assert routing.current_oncall(rot, _utc(2026, 11, 9, 2, 0))["member"] == "b"
+    # 北京 2026-11-16 10:00（第 2 周回到 a）
+    assert routing.current_oncall(rot, _utc(2026, 11, 16, 2, 0))["member"] == "a"
+
+
+def test_month_rotation_uses_calendar_months():
+    """每月一换：1-31 起始，2 月按自然月（不按 30 天近似）。"""
+    rot = {"name": "sre", "members": ["jan", "feb", "mar"], "start_date": "2027-01-01",
+           "handoff_time": "09:00", "period_unit": "month", "period_count": 1}
+    assert routing.current_oncall(rot, _utc(2027, 1, 15, 2, 0))["member"] == "jan"
+    assert routing.current_oncall(rot, _utc(2027, 2, 15, 2, 0))["member"] == "feb"
+    assert routing.current_oncall(rot, _utc(2027, 3, 15, 2, 0))["member"] == "mar"
+
+
+def test_period_falls_back_to_hours():
+    """老数据只有 period_hours：12 小时仍是两班倒，24 是每天一换。"""
+    assert routing.period_of({"period_hours": 12}) == ("hour", 12)
+    assert routing.period_of({"period_hours": 24}) == ("day", 1)
+    assert routing.period_of({"period_hours": 168}) == ("week", 1)
+    rot = {"name": "sre", "members": ["day", "night"], "start_date": "2026-11-20",
+           "handoff_time": "09:00", "period_hours": 12}
+    # 北京 22:00 -> 夜班
+    assert routing.current_oncall(rot, _utc(2026, 11, 20, 14, 0))["member"] == "night"
+
+
+def test_add_units_month_clamps_day():
+    from datetime import datetime as _dt
+    d = _dt(2027, 1, 31, 9, 0)
+    assert routing.add_units(d, "month", 1).strftime("%Y-%m-%d") == "2027-02-28"
+    assert routing.add_units(d, "month", 2).strftime("%Y-%m-%d") == "2027-03-31"

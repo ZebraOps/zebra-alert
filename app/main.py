@@ -469,8 +469,10 @@ class RotationBody(BaseModel):
     timezone: str = "Asia/Shanghai"
     start_date: str | None = None
     enabled: bool = True
-    period_hours: int = 24          # 每班时长：24=每天一换，12=白/夜两班倒，8=三班倒
+    period_hours: int = 24          # 兼容老字段；period_unit 给了就以 unit 为准
     handoff_time: str = "09:00"     # 交接时刻（本地时区）
+    period_unit: str | None = None  # hour | day | week | month
+    period_count: int | None = None  # 每几个单位换一班
 
 
 class OverrideBody(BaseModel):
@@ -520,14 +522,19 @@ def list_oncall() -> dict:
     """值班表 + 现在是谁（班次轮换 + 临时换班优先）。"""
     items = store.list_rotations()
     overrides = store.list_overrides()
-    return {"items": [{**r, "today": routing.current_oncall(r, overrides=overrides)} for r in items],
-            "overrides": overrides}
+    out = []
+    for r in items:
+        unit, count = routing.period_of(r)
+        out.append({**r, "period_unit": unit, "period_count": count,
+                    "today": routing.current_oncall(r, overrides=overrides)})
+    return {"items": out, "overrides": overrides}
 
 
 @app.put("/alert/api/oncall")
 def put_oncall(body: RotationBody) -> dict:
     row = store.upsert_rotation(body.name, body.members, body.timezone, body.start_date,
-                                body.enabled, body.period_hours, body.handoff_time)
+                                body.enabled, body.period_hours, body.handoff_time,
+                                body.period_unit, body.period_count)
     return {**row, "today": routing.current_oncall(row, overrides=store.list_overrides())}
 
 
@@ -598,20 +605,39 @@ def oncall_calendar(rotation: str = Query(...), start: str = Query(...), end: st
         key = cur.date().isoformat()
         days[key] = {"date": key, "shifts": []}
         cur += timedelta(days=1)
+
+    # 一个班次可能横跨很多天（每周/每月一换必须铺满），所以按「覆盖到的每一天」展开，
+    # 而不是只记在它开始的那一天——否则月视图里除交接日以外全是空白。
     for sh in shifts:
-        key = sh["start"].date().isoformat()
-        if key in days:
-            days[key]["shifts"].append(
-                {"member": sh["member"], "override": sh["override"],
-                 "start": sh["start"].isoformat(), "end": sh["end"].isoformat(),
-                 "origin_start": sh["origin_start"].isoformat()}
-            )
+        seg_start, seg_end = sh["start"], sh["end"]
+        day = seg_start.replace(hour=0, minute=0, second=0, microsecond=0)
+        while day < seg_end:
+            key = day.date().isoformat()
+            if key in days:
+                piece_start = max(seg_start, day)
+                piece_end = min(seg_end, day + timedelta(days=1))
+                days[key]["shifts"].append({
+                    "member": sh["member"], "override": sh["override"],
+                    "start": piece_start.isoformat(), "end": piece_end.isoformat(),
+                    "origin_start": sh["origin_start"].isoformat(),
+                    "origin_end": sh["origin_end"].isoformat(),
+                })
+            day += timedelta(days=1)
+
     for d in days.values():
-        members = [s["member"] for s in d["shifts"]]
-        d["member"] = members[0] if members else ""
-        d["override"] = any(s["override"] for s in d["shifts"])
-        d["multi_shift"] = len({m for m in members}) > 1
-    return {"rotation": rotation, "period_hours": row.get("period_hours"),
+        if not d["shifts"]:
+            d.update({"member": "", "override": False, "multi_shift": False})
+            continue
+        # 当天归属：优先取「这天开始的班次」，否则取覆盖中午那一段的班次
+        starting = [x for x in d["shifts"] if x["origin_start"][:10] == d["date"]]
+        pick = starting[0] if starting else d["shifts"][0]
+        d["member"] = pick["member"]
+        d["override"] = any(x["override"] for x in d["shifts"])
+        # 「多班」只算当天开出的班次：跨夜延续的上一班不算，否则每个交接日都会误标
+        d["multi_shift"] = len({x["member"] for x in starting}) > 1
+    unit, count = routing.period_of(row)
+    return {"rotation": rotation, "period_unit": unit, "period_count": count,
+            "period_hours": row.get("period_hours"),
             "handoff_time": row.get("handoff_time"), "members": row.get("members") or [],
             "start": start, "end": end, "days": [days[k] for k in sorted(days)]}
 
@@ -647,7 +673,8 @@ def assign_oncall(body: AssignBody) -> dict:
                   if s["origin_start"].date() == d.date()]
         if shifts:
             start_dt = min(s["origin_start"] for s in shifts)
-            end_dt = max(s["origin_start"] for s in shifts) + timedelta(hours=int(row.get("period_hours") or 24))
+            unit, count = routing.period_of(row)
+            end_dt = routing.add_units(max(s["origin_start"] for s in shifts), unit, count)
         else:
             start_dt, end_dt = d, d + timedelta(days=1)
     else:

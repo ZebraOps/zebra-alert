@@ -203,6 +203,19 @@ GET  /alert/api/oncall -> 现在谁 = 替班老李（override=true，reason=老�
 P0 告警推送 -> webhook 正文：当前值班：替班老李（default）
 ```
 
+### 轮换周期：小时 / 日 / 周 / 月
+
+`period_unit` ∈ `hour | day | week | month`，`period_count` 是「每几个单位换一班」。
+
+```
+PUT /alert/api/oncall {name, members, start_date, handoff_time,
+                       period_unit:'week', period_count:1}
+```
+
+- **月用自然月加法**：2027-01-31 加一月 = 2027-02-28，不是「加 30 天」。按固定小时数排月会在跨月处漂一天，整月值班人都错。
+- **交接时刻不等于 00:00**：交接定在 09:00 时，周界也在 09:00 切。
+- **老数据兼容**：只有 `period_hours` 的记录按能被 168/24 整除降级成 week/day，否则仍按 hour（12 小时两班倒继续可用）。
+
 ### 值班日历（日 / 周 / 月）
 
 `GET /alert/api/oncall/calendar?rotation=<名字>&start=YYYY-MM-DD&end=YYYY-MM-DD`

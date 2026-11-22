@@ -49,6 +49,74 @@ def pick_channels(alert: dict, routes: list[dict]) -> tuple[list[str], str]:
     return [], ""
 
 
+_UNIT_HOURS = {"hour": 1, "day": 24, "week": 168}
+
+
+def period_of(rotation: dict) -> tuple[str, int]:
+    """班次周期：(unit, count)。unit ∈ hour/day/week/month。
+
+    新数据写 period_unit + period_count；老数据只有 period_hours，按能被 168/24 整除降级。
+    """
+    unit = str(rotation.get("period_unit") or "").strip().lower()
+    try:
+        count = int(rotation.get("period_count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    if unit in ("hour", "day", "week", "month") and count > 0:
+        return unit, count
+    try:
+        hours = max(1, int(rotation.get("period_hours") or 24))
+    except (TypeError, ValueError):
+        hours = 24
+    if hours % 168 == 0:
+        return "week", hours // 168
+    if hours % 24 == 0:
+        return "day", hours // 24
+    return "hour", hours
+
+
+def _month_len(year: int, month: int) -> int:
+    if month == 2:
+        return 29 if (year % 4 == 0 and year % 100 != 0) or year % 400 == 0 else 28
+    return 30 if month in (4, 6, 9, 11) else 31
+
+
+def add_units(dt: datetime, unit: str, n: int) -> datetime:
+    """日历加法：月按自然月加（1-31 加一月不越界），其他按固定时长。"""
+    if unit == "month":
+        total = dt.month - 1 + n
+        year = dt.year + total // 12
+        month = total % 12 + 1
+        day = min(dt.day, _month_len(year, month))
+        return dt.replace(year=year, month=month, day=day)
+    if unit in ("hour", "day", "week"):
+        return dt + timedelta(hours=_UNIT_HOURS[unit] * n)
+    return dt + timedelta(days=n)
+
+
+def shift_index_at(origin: datetime, dt: datetime, unit: str, count: int) -> int:
+    """dt 落在第几个班次（可为负：区间起点早于第 0 班）。"""
+    count = max(1, count)
+    if dt >= origin:
+        if unit == "month":
+            months = (dt.year - origin.year) * 12 + (dt.month - origin.month)
+            idx = max(0, months // count)
+            while add_units(origin, unit, (idx + 1) * count) <= dt:
+                idx += 1
+            while idx > 0 and add_units(origin, unit, idx * count) > dt:
+                idx -= 1
+            return idx
+        span = _UNIT_HOURS[unit] * count * 3600
+        return int((dt - origin).total_seconds() // span)
+    # 早于起点：往前数
+    step_back = 0
+    while add_units(origin, unit, -step_back * count) > dt:
+        step_back += 1
+        if step_back > 600:
+            break
+    return -step_back
+
+
 def _parse_handoff(value: str) -> tuple[int, int]:
     try:
         hh, mm = str(value or "09:00").split(":")[:2]
@@ -74,10 +142,13 @@ def current_oncall(rotation: dict, now: datetime | None = None, overrides: list[
         tz = timezone(timedelta(hours=8))
     cur = (now or datetime.now(timezone.utc)).astimezone(tz)
 
+    unit, count = period_of(rotation)
     base = {
         "rotation": name,
         "members": members,
-        "period_hours": int(rotation.get("period_hours") or 24),
+        "period_unit": unit,
+        "period_count": count,
+        "period_hours": _UNIT_HOURS.get(unit, 720) * count,
         "handoff_time": str(rotation.get("handoff_time") or "09:00"),
         "date": cur.date().isoformat(),
     }
@@ -105,15 +176,13 @@ def current_oncall(rotation: dict, now: datetime | None = None, overrides: list[
             start = cur.date()
     hh, mm = _parse_handoff(str(rotation.get("handoff_time") or "09:00"))
     start_dt = datetime(start.year, start.month, start.day, hh, mm, tzinfo=tz)
-    period = max(1, int(rotation.get("period_hours") or 24))
-    elapsed_h = (cur - start_dt).total_seconds() / 3600.0
-    shift_idx = 0 if elapsed_h < 0 else int(elapsed_h // period)
+    shift_idx = max(0, shift_index_at(start_dt, cur, unit, count))
     idx = shift_idx % len(members)
-    shift_start = start_dt + timedelta(hours=shift_idx * period)
+    shift_start = add_units(start_dt, unit, shift_idx * count)
     return {**base, "member": members[idx], "index": idx, "override": False,
             "shift_index": shift_idx,
             "shift_start": shift_start.isoformat(),
-            "shift_end": (shift_start + timedelta(hours=period)).isoformat()}
+            "shift_end": add_units(shift_start, unit, count).isoformat()}
 
 
 def oncall_for_service(service: str, rotations: list[dict], overrides: list[dict] | None = None) -> dict | None:
@@ -151,24 +220,20 @@ def shifts_between(rotation: dict, start_dt: datetime, end_dt: datetime, overrid
     """列出 [start_dt, end_dt) 覆盖到的每个班次：(开始, 结束, 当班人, 是否换班)。
 
     日历就是靠它铺出来的——日视图看一天里的几班，周/月视图按天聚合。
+    period_unit 支持 hour/day/week/month，所以「每周一换」「每月一换」也是同一条代码路径。
     """
     members = _as_list(rotation.get("members"))
     if not members:
         return []
+    unit, count = period_of(rotation)
     origin = shift_origin(rotation)
-    period = max(1, int(rotation.get("period_hours") or 24))
-    step = timedelta(hours=period)
-    # 找到与区间相交的第一个班次
-    if start_dt <= origin:
-        idx = 0
-    else:
-        idx = int((start_dt - origin).total_seconds() // (period * 3600))
+    idx = max(0, shift_index_at(origin, start_dt, unit, count))
+    cur = add_units(origin, unit, idx * count)
     out = []
-    cur = origin + step * idx
     guard = 0
-    while cur < end_dt and guard < 400:
+    while cur < end_dt and guard < 600:
         guard += 1
-        nxt = cur + step
+        nxt = add_units(cur, unit, count)
         if nxt > start_dt:
             member = members[idx % len(members)]
             override = False
@@ -184,8 +249,9 @@ def shifts_between(rotation: dict, start_dt: datetime, end_dt: datetime, overrid
                     continue
             # start/end 是裁到查询区间后的；origin_start 是这一班真正的开始时刻
             out.append({"start": max(cur, start_dt), "end": min(nxt, end_dt),
-                        "origin_start": cur, "member": member, "override": override,
-                        "shift_index": idx})
+                        "origin_start": cur, "origin_end": nxt, "member": member,
+                        "override": override, "shift_index": idx,
+                        "period_unit": unit, "period_count": count})
         cur = nxt
         idx += 1
     return out

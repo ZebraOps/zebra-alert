@@ -13,6 +13,7 @@ from typing import Any
 from psycopg2.extras import Json, RealDictCursor
 
 from .db import conn
+from . import routing
 
 # 抖动判定：30 分钟内至少 3 次「恢复→再触发」即视为抖动
 FLAP_WINDOW_SECONDS = 30 * 60
@@ -460,27 +461,37 @@ def delete_route(name: str) -> bool:
 def list_rotations() -> list[dict]:
     with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""SELECT id, name, members, timezone, start_date, enabled, updated_at,
-                              period_hours, handoff_time
+                              period_hours, handoff_time, period_unit, period_count
                        FROM oncall_rotations WHERE enabled ORDER BY id""")
         return [dict(r) for r in cur.fetchall()]
 
 
 def upsert_rotation(name: str, members: list[str], timezone: str = "Asia/Shanghai",
                     start_date: str | None = None, enabled: bool = True,
-                    period_hours: int = 24, handoff_time: str = "09:00") -> dict:
+                    period_hours: int = 24, handoff_time: str = "09:00",
+                    period_unit: str | None = None, period_count: int | None = None) -> dict:
+    if not period_unit:
+        unit, cnt = routing.period_of({"period_hours": period_hours})
+    else:
+        unit, cnt = period_unit, max(1, int(period_count or 1))
+    hours = routing._UNIT_HOURS.get(unit, 720) * cnt
     with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute(
-            """INSERT INTO oncall_rotations (name, members, timezone, start_date, enabled, period_hours, handoff_time)
-               VALUES (%s, %s::jsonb, %s, COALESCE(%s::date, current_date), %s, %s, %s)
-               ON CONFLICT (name) DO UPDATE
-                  SET members=EXCLUDED.members, timezone=EXCLUDED.timezone,
-                      start_date=EXCLUDED.start_date, enabled=EXCLUDED.enabled,
-                      period_hours=EXCLUDED.period_hours, handoff_time=EXCLUDED.handoff_time,
-                      updated_at=now()
-               RETURNING *""",
-            (name, Json(members), timezone, start_date, enabled, max(1, min(168, period_hours)), handoff_time),
+            """INSERT INTO oncall_rotations (name, members, timezone, start_date, enabled,
+                                            period_hours, handoff_time, period_unit, period_count, updated_at)
+               VALUES (%s,%s::jsonb,%s,COALESCE(%s::date, CURRENT_DATE),%s,%s,%s,%s,%s,now())
+               ON CONFLICT (name) DO UPDATE SET
+                 members=EXCLUDED.members, timezone=EXCLUDED.timezone,
+                 start_date=COALESCE(%s::date, oncall_rotations.start_date),
+                 enabled=EXCLUDED.enabled, period_hours=EXCLUDED.period_hours,
+                 handoff_time=EXCLUDED.handoff_time, period_unit=EXCLUDED.period_unit,
+                 period_count=EXCLUDED.period_count, updated_at=now()
+               RETURNING id, name, members, timezone, start_date, enabled, updated_at,
+                         period_hours, handoff_time, period_unit, period_count""",
+            (name, json.dumps(members), timezone, start_date, enabled, hours, handoff_time,
+             unit, cnt, start_date),
         )
-        return dict(cur.fetchone())
+        return cur.fetchone()
 
 
 def delete_rotation(name: str) -> bool:
