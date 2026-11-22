@@ -139,6 +139,53 @@ P0 告警入库 → playbook 匹配 → ZebraJob 启动编排
 
 实测证据：`docs/evidence/playbook-2026-11-21.txt`。
 
+## 六点七、字段映射模板（新接一个源 ≤ 30 分钟）
+
+接入新来源不该改代码。三步，全程配置：
+
+```bash
+# 1) 建模板（同名覆盖，可反复调整）
+curl -X PUT /alert/api/mappings -d '{
+  "name": "datadog",
+  "mapping": {
+    "items_path": "data.alerts",
+    "fields": {
+      "name": "alertName|name",
+      "severity": "level|severity",
+      "service": "labels.service|service",
+      "environment": "labels.env",
+      "entity_id": "labels.instance",
+      "status": "status"
+    },
+    "labels_path": "labels",
+    "severity_map": {"critical": "P0", "warning": "P1"},
+    "defaults": {"severity": "P2"}
+  }
+}'
+
+# 2) 用真实样本试映射（不落库、不推送）
+curl -X POST /alert/api/mappings/datadog/test -d @sample.json
+
+# 3) 让该源往模板地址发
+curl -X POST /alert/api/ingest/map/datadog -d @sample.json
+```
+
+路径语法故意做得很小：`a.b.c` 取嵌套，`|` 表示候选。**不引入 JSONPath 引擎**——
+引入之后模板会变成一门小语言，而它只需要解决「字段名不一样」这一个问题。
+
+模板只描述怎么读字段，**不做判断**：实体推断、指纹、去重、抑制仍走统一管线。
+否则每个源一套规则，等于把平台拆成 N 个半成品。
+
+三个刻意的行为：
+
+| 行为 | 理由 |
+|---|---|
+| 没有 `name` 的条目直接丢弃 | 无名告警无法去重，接进来只会制造噪声 |
+| 状态只有 `resolved/ok/recovered/closed/恢复` 才算恢复 | 其余一律 firing——漏报比误报危险 |
+| 试映射前自动保存模板 | 否则「测的是没保存的配置」，上线后行为不一致 |
+
+页面：`接入映射`（`/mappings`）——列表 + 抽屉里的 JSON 编辑器 + 真实样本 + 试映射结果表。
+
 ## 六点六、告警 ↔ 拓扑关联（影响面）
 
 一条 PostgreSQL 告警，值班最想知道的是「谁会被影响」。这层关系来自平台拓扑

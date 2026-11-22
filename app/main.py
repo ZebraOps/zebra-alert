@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import db, escalate, normalize, playbooks, probe, signals, store
+from . import mapping, db, escalate, normalize, playbooks, probe, signals, store
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -317,6 +317,71 @@ def send_digest(hours: int = Query(default=24, ge=1, le=168),
 def noise(hours: int = Query(default=24, ge=1, le=720), limit: int = Query(default=10, ge=1, le=50)) -> dict:
     """噪声排名：按翻转次数与重复次数排序，用来找「该去修的那条规则」。"""
     return {"items": store.noise_top(hours, limit), "hours": hours}
+
+
+# ---------------- 字段映射模板（新接一个源不用改代码） ----------------
+class MappingBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str = ""
+    source_kind: str = "generic"
+    mapping: dict = Field(default_factory=dict)
+    enabled: bool = True
+
+
+@app.get("/alert/api/mappings")
+def list_mappings() -> dict:
+    return {"items": store.list_mappings()}
+
+
+@app.put("/alert/api/mappings")
+def put_mapping(body: MappingBody) -> dict:
+    """新建或更新模板（幂等：同名覆盖）。"""
+    return store.upsert_mapping(body.name, body.description, body.source_kind, body.mapping, body.enabled)
+
+
+@app.delete("/alert/api/mappings/{name}")
+def del_mapping(name: str) -> dict:
+    if not store.delete_mapping(name):
+        raise HTTPException(status_code=404, detail="mapping not found")
+    return {"ok": True, "name": name}
+
+
+@app.post("/alert/api/mappings/{name}/test")
+def test_mapping(name: str, payload: dict) -> dict:
+    """试映射：给一份真实样本，看翻译成什么。不落库、不推送。
+
+    这是「30 分钟接入新源」的关键：不用发真告警、不用等值班反馈，
+    当场就能确认字段读对没有。
+    """
+    m = store.get_mapping(name)
+    if not m:
+        raise HTTPException(status_code=404, detail="mapping not found")
+    items = mapping.to_generic_items(payload, m.get("mapping") or {})
+    normalized = normalize.normalize_generic({"alerts": items}) if items else []
+    return {
+        "count": len(normalized),
+        "normalized": [
+            {k: v for k, v in n.items() if k in ("name", "severity", "service", "environment", "entity_kind", "entity_id", "status", "summary", "fingerprint")}
+            for n in normalized
+        ],
+    }
+
+
+@app.post("/alert/api/ingest/map/{name}")
+def ingest_mapped(name: str, payload: dict, x_alert_token: str | None = Header(default=None)) -> dict:
+    """按模板接入：该源直接往这个地址发原生 payload 即可。"""
+    require_token(x_alert_token)
+    m = store.get_mapping(name)
+    if not m:
+        raise HTTPException(status_code=404, detail="mapping not found")
+    if not m.get("enabled", True):
+        raise HTTPException(status_code=409, detail="mapping disabled")
+    items = mapping.to_generic_items(payload, m.get("mapping") or {})
+    if not items:
+        return {"source": name, "results": [], "note": "模板没有解析出任何条目，检查 items_path / fields"}
+    normalized = normalize.normalize_generic({"alerts": items})
+    results = signals.process_alerts(name, m.get("source_kind") or "generic", normalized)
+    return {"source": name, "results": results}
 
 
 @app.get("/alert/api/stats")

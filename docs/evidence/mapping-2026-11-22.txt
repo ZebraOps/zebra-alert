@@ -1,0 +1,21 @@
+=== 字段映射模板（新接一个源 ≤ 30 分钟）验收 2026-11-22 ===
+
+模板 sample-cloud-monitor（云监控类形状，字段名与平台完全不同）
+
+① 试映射 POST /alert/api/mappings/sample-cloud-monitor/test
+   样本：{data:{alerts:[{alertName:CPUHigh, level:warning, labels:{service:api,env:prod,instance:10.0.0.5}, message:CPU 92%, status:firing}]}}
+   结果：count=1  name=CPUHigh severity=P1 service=api entity=host:10.0.0.5 status=firing
+   另一条 level=critical → P0；entity 由 labels.instance 推断为 host
+
+② 正式接入 POST /alert/api/ingest/map/sample-cloud-monitor
+   -> id=46 ingested P1 service=api entity=host:10.0.0.7
+   落库校验：MemoryHigh P1 api host:10.0.0.7，拓扑影响面同时挂上（node=api）
+
+③ 页面 /mappings：列表 + 抽屉（映射 JSON / 原始样本 / 试映射结果表）
+   试映射结果：CPUHigh P1 api host:10.0.0.5 firing
+
+单测 30/30（新增 test_mapping.py 6 条：路径候选、批量 items_path、级别映射与默认、
+                 状态只有明确恢复才算 resolved、labels 透传、无名条目丢弃）
+
+踩坑：httpRaw 缺 put 方法（只有 get/post/patch/delete），前端保存模板时静默失败；
+      antd 的 message 在这个页面不渲染，错误完全看不见 —— 已补 put。

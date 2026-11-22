@@ -1,4 +1,4 @@
-2026-11-22 11:40:27,917 INFO zebraalert.db schema ensured from 001_init.sql, 002_signals.sql, 003_probes.sql, 004_probe_tick_lock.sql, 005_playbooks.sql, 006_flapping.sql, 007_suppression.sql, 008_topology.sql
-2026-11-22 11:40:27,917 INFO zebraalert 内置调度已关闭：探测与升级改由 ZebraJob 驱动
-2026-11-22 11:40:46,854 INFO httpx HTTP Request: POST http://127.0.0.1:4121/rbac/login/access-token "HTTP/1.1 200 OK"
-2026-11-22 11:40:48,044 INFO httpx HTTP Request: GET http://127.0.0.1:4125/api/topology "HTTP/1.1 200 OK"
+2026-11-22 12:38:56,781 INFO zebraalert.db schema ensured from 001_init.sql, 002_signals.sql, 003_probes.sql, 004_probe_tick_lock.sql, 005_playbooks.sql, 006_flapping.sql, 007_suppression.sql, 008_topology.sql, 009_mappings.sql
+2026-11-22 12:38:56,781 INFO zebraalert 内置调度已关闭：探测与升级改由 ZebraJob 驱动
+2026-11-22 12:39:23,093 INFO httpx HTTP Request: POST http://127.0.0.1:4121/rbac/login/access-token "HTTP/1.1 200 OK"
+2026-11-22 12:39:24,266 INFO httpx HTTP Request: GET http://127.0.0.1:4125/api/topology "HTTP/1.1 200 OK"

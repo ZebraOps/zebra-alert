@@ -354,3 +354,37 @@ def set_topology(alert_id: int, snap: dict) -> None:
             "UPDATE alerts SET related_topology=%s::jsonb, updated_at=now() WHERE id=%s",
             (Json(snap), alert_id),
         )
+
+
+# ---- 字段映射模板 ----
+def list_mappings() -> list[dict]:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT id, name, description, source_kind, mapping, enabled, updated_at FROM alert_source_mappings ORDER BY id")
+        return [dict(r) for r in cur.fetchall()]
+
+
+def get_mapping(name: str) -> dict | None:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM alert_source_mappings WHERE name=%s", (name,))
+        row = cur.fetchone()
+        return dict(row) if row else None
+
+
+def upsert_mapping(name: str, description: str, source_kind: str, mapping: dict, enabled: bool = True) -> dict:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """INSERT INTO alert_source_mappings (name, description, source_kind, mapping, enabled)
+               VALUES (%s, %s, %s, %s::jsonb, %s)
+               ON CONFLICT (name) DO UPDATE
+                  SET description=EXCLUDED.description, source_kind=EXCLUDED.source_kind,
+                      mapping=EXCLUDED.mapping, enabled=EXCLUDED.enabled, updated_at=now()
+               RETURNING *""",
+            (name, description[:500], source_kind, Json(mapping), enabled),
+        )
+        return dict(cur.fetchone())
+
+
+def delete_mapping(name: str) -> bool:
+    with conn() as c, c.cursor() as cur:
+        cur.execute("DELETE FROM alert_source_mappings WHERE name=%s", (name,))
+        return cur.rowcount > 0
