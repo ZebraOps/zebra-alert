@@ -345,3 +345,12 @@ def firing_children_of(host_id: str) -> list[dict]:
             (host_id, host_id, host_id, host_id),
         )
         return [dict(r) for r in cur.fetchall()]
+
+
+def set_topology(alert_id: int, snap: dict) -> None:
+    """把影响面快照挂到告警上（告警不存拓扑，只存「当时算出来的结果」）。"""
+    with conn() as c, c.cursor() as cur:
+        cur.execute(
+            "UPDATE alerts SET related_topology=%s::jsonb, updated_at=now() WHERE id=%s",
+            (Json(snap), alert_id),
+        )

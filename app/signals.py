@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from . import correlate, notify, playbooks, silence, store, suppress
+from . import correlate, notify, playbooks, silence, store, suppress, topology
 
 log = logging.getLogger("zebraalert.signals")
 
@@ -28,6 +28,13 @@ def process_alerts(source_name: str, source_kind: str, alerts: list[dict[str, An
 
     for a in alerts:
         row, action = store.upsert_alert(source_id, a)
+
+        # 拓扑关联：算一次「影响面」并存快照（仅新触发；重复/恢复不重复计算）
+        if action == "ingested" and row["status"] == "firing" and (row.get("service") or ""):
+            impact = topology.impact_of(str(row.get("service")))
+            if impact:
+                store.set_topology(int(row["id"]), impact)
+                row["related_topology"] = impact
 
         # 变更关联只在新触发时做：恢复/重复不再查 CICD
         if action == "ingested" and row["status"] == "firing":

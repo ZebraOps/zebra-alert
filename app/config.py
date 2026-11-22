@@ -31,6 +31,13 @@ class Settings:
     job_url: str = os.getenv("ZEBRA_ALERT_JOB_URL", "http://127.0.0.1:4128").rstrip("/")
     # 入站令牌：留空 = 不校验（本地开发）；生产必须配
     ingest_token: str = os.getenv("ZEBRA_ALERT_INGEST_TOKEN", "").strip()
+    # 拓扑关联：向平台（agent_api 4125）取服务依赖快照，用于算「影响面」。
+    # 需要一个只读服务账号的 JWT——ZebraAlert 不存拓扑，只取快照。
+    topology_url: str = os.getenv("ZEBRA_ALERT_TOPOLOGY_URL", "http://127.0.0.1:4125/api/topology").strip()
+    rbac_url: str = os.getenv("ZEBRA_ALERT_RBAC_URL", "http://127.0.0.1:4121").rstrip("/")
+    svc_user: str = os.getenv("ZEBRA_ALERT_SVC_USER", "").strip()
+    svc_password: str = os.getenv("ZEBRA_ALERT_SVC_PASSWORD", "").strip()
+    topology_ttl: int = _int("ZEBRA_ALERT_TOPOLOGY_TTL", 300)
     repeat_minutes: int = _int("ZEBRA_ALERT_REPEAT_MIN", 30)
     escalate_minutes: int = _int("ZEBRA_ALERT_ESCALATE_MIN", 10)
     correlate_hours: int = _int("ZEBRA_ALERT_CORRELATE_HOURS", 6)

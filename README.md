@@ -139,6 +139,41 @@ P0 告警入库 → playbook 匹配 → ZebraJob 启动编排
 
 实测证据：`docs/evidence/playbook-2026-11-21.txt`。
 
+## 六点六、告警 ↔ 拓扑关联（影响面）
+
+一条 PostgreSQL 告警，值班最想知道的是「谁会被影响」。这层关系来自平台拓扑
+（agent_api `/api/topology`），**ZebraAlert 不存拓扑**，只存「这次算出来的快照」。
+
+| 项 | 说明 |
+|---|---|
+| 数据来源 | `ZEBRA_ALERT_TOPOLOGY_URL`（默认 `http://127.0.0.1:4125/api/topology`） |
+| 身份 | 只读服务账号 `ZEBRA_ALERT_SVC_USER` / `ZEBRA_ALERT_SVC_PASSWORD`，token 缓存 20 分钟 |
+| 缓存 | 拓扑快照 5 分钟（`ZEBRA_ALERT_TOPOLOGY_TTL`） |
+| 存储 | `alerts.related_topology`（jsonb 快照） |
+| 计算时机 | 新触发时算一次；重复/恢复不重算 |
+
+边方向是「调用方向」（a→b 表示 a 调 b），所以：
+
+- **受影响** = 能到达它的节点（调用它的）→ `affected_direct`（直接）/ `affected`（传递）
+- **它依赖谁** = 它能到达的节点 → `depends_on`
+
+实测：
+
+```
+service=pg  → node=pg(PostgreSQL) state=down
+  direct   : 控制面、ZebraCICD、ZebraRAG、ZebraRBAC
+  transitive: 11 个节点（控制面 › Cloudflare › … › 小马）
+  depends  : 无（数据库不再依赖别人）
+service=gw  → 6 个受影响
+service=api → 5 个受影响
+```
+
+**为什么存快照而不是每次现查**：事后复盘要看「当时的影响面」，现查得到的是今天
+（可能已重构）的拓扑；另外告警高峰期不能让每条告警都阻塞在一次拓扑查询上。
+
+**匹配不上就不显示**：`service` 对不上任何节点时返回空，并在页面写明「影响面未知时
+不要凭空推断」——猜错方向比不显示更耽误事。
+
 ## 六点五、父告警抑制子告警
 
 一台宿主机挂了，它下面的 pod、服务、探针会同时炸出几十条。值班要的不是 60 条

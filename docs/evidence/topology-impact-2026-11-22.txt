@@ -1,0 +1,22 @@
+=== 告警 → 拓扑关联（影响面）验收 2026-11-22 ===
+
+数据源：agent_api /api/topology（18 节点 / 21 边），只读服务账号 svc-zebraalert（角色 2）
+存储：alerts.related_topology（快照），仅新触发时计算
+
+实测三条：
+  service=pg  → node=pg(PostgreSQL) state=down
+     direct   : ['控制面','ZebraCICD','ZebraRAG','ZebraRBAC']
+     transitive: 11 个节点（控制面 › Cloudflare › Vite dev › zebra-edge › Gateway › … › 小马）
+     depends  : [] （数据库不依赖别人）
+  service=gw  → 受影响 6
+  service=api → 受影响 5
+
+页面：
+  列表新增「影响」列（受影响节点数，悬停看直接依赖方）
+  详情抽屉「影响面（拓扑）」：节点+状态+计算时间 / 直接依赖它（会被影响）/ 间接波及链路 / 它依赖的服务
+  拿不到拓扑或匹配不到节点时明确写「影响面未知时不要凭空推断」
+
+单测 24/24（新增 test_topology.py 4 条：双向索引、传递可达、id/title/包含匹配、匹配不上返回 None）
+
+设计取舍：ZebraAlert 仍然不存拓扑——只存「当时算出来的快照」。
+          理由：复盘要当时的影响面；告警高峰不能阻塞在拓扑查询上。
