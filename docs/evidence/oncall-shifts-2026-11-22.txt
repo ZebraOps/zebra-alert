@@ -1,0 +1,24 @@
+=== 值班表：班次轮换 + 临时换班 验收 2026-11-22 ===
+
+模型（迁移 011）：oncall_rotations.period_hours / handoff_time，新增 oncall_overrides
+
+① 12 小时两班倒（09:00 交接，members=[大明, 小王]，起始 2026-11-20）
+   GET /alert/api/oncall -> 现在谁 = 小王（shift 5）
+   班次窗口：2026-11-22T21:00 → 2026-11-23T09:00（+08:00）
+
+② 临时换班（老王请假，替班老李顶 2 小时）
+   POST /alert/api/oncall/overrides -> id=1 member=替班老李
+   GET /alert/api/oncall -> 现在谁 = 替班老李（override=true，reason=老王请假）
+   路由预演 -> {'matched_route':'p0-critical','channels':['ops-webhook'],'oncall':'替班老李'}
+
+③ 真实推送（P0 告警）
+   push: [('ops-webhook','sent', oncall='替班老李')]
+   webhook 正文末行：当前值班：替班老李（default）
+
+④ 页面 /notification 值班表页签
+   列：值班表 / 成员 / 现在谁（含「换班」标）/ 班次（每 12h · 09:00 交接）/ 起始日
+   下方「临时换班」表：值班表 / 顶班人 / 时段 / 原因 / 删除
+
+单测 40/40（新增：交接时刻边界、12 小时两班倒、换班覆盖优先、窗口外不生效）
+
+取舍：先算「班次轮换」再让「换班」覆盖它——请假是例外，不能反过来让轮换去覆盖请假的安排。

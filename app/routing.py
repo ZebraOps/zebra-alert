@@ -49,36 +49,81 @@ def pick_channels(alert: dict, routes: list[dict]) -> tuple[list[str], str]:
     return [], ""
 
 
-def current_oncall(rotation: dict, now: datetime | None = None) -> dict:
-    """按自然日轮换：第 0 天是 members[0]，每天下移一位。"""
+def _parse_handoff(value: str) -> tuple[int, int]:
+    try:
+        hh, mm = str(value or "09:00").split(":")[:2]
+        return max(0, min(23, int(hh))), max(0, min(59, int(mm)))
+    except (ValueError, AttributeError):
+        return 9, 0
+
+
+def current_oncall(rotation: dict, now: datetime | None = None, overrides: list[dict] | None = None) -> dict:
+    """算「现在谁值班」。
+
+    规则（按优先级）：
+      1. 临时换班：有覆盖当前时刻的记录，直接用覆盖的人（请假/顶班都靠这个）
+      2. 班次轮换：每 period_hours 一班，从 start_date + handoff_time 起算，
+         第 N 班的当班人 = members[N % len]；period_hours=12 就是白/夜两班倒
+    """
     members = _as_list(rotation.get("members"))
+    name = rotation.get("name")
+    tzname = str(rotation.get("timezone") or "Asia/Shanghai")
+    try:
+        tz = timezone(timedelta(hours=8)) if tzname == "Asia/Shanghai" else timezone.utc
+    except Exception:  # noqa: BLE001
+        tz = timezone(timedelta(hours=8))
+    cur = (now or datetime.now(timezone.utc)).astimezone(tz)
+
+    base = {
+        "rotation": name,
+        "members": members,
+        "period_hours": int(rotation.get("period_hours") or 24),
+        "handoff_time": str(rotation.get("handoff_time") or "09:00"),
+        "date": cur.date().isoformat(),
+    }
+
+    # ① 临时换班优先
+    for ov in overrides or []:
+        if str(ov.get("rotation_name")) != str(name):
+            continue
+        try:
+            if ov["start_at"] <= cur <= ov["end_at"]:
+                return {**base, "member": str(ov.get("member") or ""), "index": -1,
+                        "override": True, "reason": ov.get("reason") or ""}
+        except TypeError:
+            continue
+
     if not members:
-        return {"rotation": rotation.get("name"), "member": "", "index": -1, "members": []}
-    start = rotation.get("start_date") or date.today()
+        return {**base, "member": "", "index": -1, "override": False}
+
+    # ② 班次轮换
+    start = rotation.get("start_date") or cur.date()
     if isinstance(start, str):
         try:
             start = date.fromisoformat(start[:10])
         except ValueError:
-            start = date.today()
-    today = (now or datetime.now(timezone.utc)).astimezone(timezone(timedelta(hours=8))).date()
-    idx = (today - start).days % len(members) if (today - start).days >= 0 else 0
-    return {
-        "rotation": rotation.get("name"),
-        "member": members[idx],
-        "index": idx,
-        "members": members,
-        "date": today.isoformat(),
-    }
+            start = cur.date()
+    hh, mm = _parse_handoff(str(rotation.get("handoff_time") or "09:00"))
+    start_dt = datetime(start.year, start.month, start.day, hh, mm, tzinfo=tz)
+    period = max(1, int(rotation.get("period_hours") or 24))
+    elapsed_h = (cur - start_dt).total_seconds() / 3600.0
+    shift_idx = 0 if elapsed_h < 0 else int(elapsed_h // period)
+    idx = shift_idx % len(members)
+    shift_start = start_dt + timedelta(hours=shift_idx * period)
+    return {**base, "member": members[idx], "index": idx, "override": False,
+            "shift_index": shift_idx,
+            "shift_start": shift_start.isoformat(),
+            "shift_end": (shift_start + timedelta(hours=period)).isoformat()}
 
 
-def oncall_for_service(service: str, rotations: list[dict]) -> dict | None:
+def oncall_for_service(service: str, rotations: list[dict], overrides: list[dict] | None = None) -> dict | None:
     """值班表按名字对齐服务：优先 name == service，其次 name == 'default'。"""
     if not rotations:
         return None
     for r in rotations:
         if str(r.get("name") or "") == service:
-            return current_oncall(r)
+            return current_oncall(r, overrides=overrides)
     for r in rotations:
         if str(r.get("name") or "") == "default":
-            return current_oncall(r)
+            return current_oncall(r, overrides=overrides)
     return None

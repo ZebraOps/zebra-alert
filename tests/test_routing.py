@@ -37,12 +37,43 @@ def test_disabled_route_ignored():
     assert routing.pick_channels({"severity": "P1"}, routes) == ([], "")
 
 
-def test_rotation_advances_by_day():
-    rot = {"name": "sre", "members": ["a", "b", "c"], "start_date": "2026-11-20"}
-    d0 = datetime(2026, 11, 20, 3, tzinfo=timezone.utc)
-    d1 = datetime(2026, 11, 21, 3, tzinfo=timezone.utc)
-    assert routing.current_oncall(rot, d0)["member"] == "a"
-    assert routing.current_oncall(rot, d1)["member"] == "b"
+def _utc(y, m, d, hh=0, mm=0):
+    """北京时间 = UTC+8，测试里用 UTC 构造再交给函数换算。"""
+    return datetime(y, m, d, hh, mm, tzinfo=timezone.utc)
+
+
+def test_daily_rotation_respects_handoff_time():
+    rot = {"name": "sre", "members": ["a", "b", "c"], "start_date": "2026-11-20", "handoff_time": "09:00"}
+    # 北京 09:00 = UTC 01:00；交接前还是上一位
+    assert routing.current_oncall(rot, _utc(2026, 11, 21, 0, 30))["member"] == "a"
+    assert routing.current_oncall(rot, _utc(2026, 11, 21, 1, 30))["member"] == "b"
+    assert routing.current_oncall(rot, _utc(2026, 11, 22, 1, 30))["member"] == "c"
+
+
+def test_twelve_hour_shift_rotation():
+    rot = {"name": "sre", "members": ["day", "night"], "start_date": "2026-11-20",
+           "handoff_time": "09:00", "period_hours": 12}
+    # 北京 10:00（白班）→ day；北京 22:00（夜班）→ night；次日 10:00 → day
+    assert routing.current_oncall(rot, _utc(2026, 11, 20, 2, 0))["member"] == "day"
+    assert routing.current_oncall(rot, _utc(2026, 11, 20, 14, 0))["member"] == "night"
+    assert routing.current_oncall(rot, _utc(2026, 11, 21, 2, 0))["member"] == "day"
+
+
+def test_override_beats_rotation():
+    rot = {"name": "sre", "members": ["a", "b"], "start_date": "2026-11-20", "handoff_time": "09:00"}
+    ov = [{"rotation_name": "sre", "member": "替班老王",
+           "start_at": _utc(2026, 11, 21, 0, 0), "end_at": _utc(2026, 11, 21, 8, 0)}]
+    now = _utc(2026, 11, 21, 2, 0)  # 落在覆盖窗口内
+    cur = routing.current_oncall(rot, now, overrides=ov)
+    assert cur["member"] == "替班老王" and cur["override"] is True
+
+
+def test_override_outside_window_ignored():
+    rot = {"name": "sre", "members": ["a", "b"], "start_date": "2026-11-20", "handoff_time": "09:00"}
+    ov = [{"rotation_name": "sre", "member": "替班老王",
+           "start_at": _utc(2026, 11, 22, 0, 0), "end_at": _utc(2026, 11, 22, 8, 0)}]
+    cur = routing.current_oncall(rot, _utc(2026, 11, 21, 2, 0), overrides=ov)
+    assert cur["override"] is False and cur["member"] in ("a", "b")
 
 
 def test_rotation_service_then_default():

@@ -469,6 +469,16 @@ class RotationBody(BaseModel):
     timezone: str = "Asia/Shanghai"
     start_date: str | None = None
     enabled: bool = True
+    period_hours: int = 24          # 每班时长：24=每天一换，12=白/夜两班倒，8=三班倒
+    handoff_time: str = "09:00"     # 交接时刻（本地时区）
+
+
+class OverrideBody(BaseModel):
+    rotation_name: str
+    member: str
+    start_at: str                   # ISO8601，带时区最佳
+    end_at: str
+    reason: str = ""
 
 
 @app.get("/alert/api/channels")
@@ -507,15 +517,36 @@ def del_route(name: str) -> dict:
 
 @app.get("/alert/api/oncall")
 def list_oncall() -> dict:
-    """值班表 + 今天是谁（按自然日轮换）。"""
+    """值班表 + 现在是谁（班次轮换 + 临时换班优先）。"""
     items = store.list_rotations()
-    return {"items": [{**r, "today": routing.current_oncall(r)} for r in items]}
+    overrides = store.list_overrides()
+    return {"items": [{**r, "today": routing.current_oncall(r, overrides=overrides)} for r in items],
+            "overrides": overrides}
 
 
 @app.put("/alert/api/oncall")
 def put_oncall(body: RotationBody) -> dict:
-    row = store.upsert_rotation(body.name, body.members, body.timezone, body.start_date, body.enabled)
-    return {**row, "today": routing.current_oncall(row)}
+    row = store.upsert_rotation(body.name, body.members, body.timezone, body.start_date,
+                                body.enabled, body.period_hours, body.handoff_time)
+    return {**row, "today": routing.current_oncall(row, overrides=store.list_overrides())}
+
+
+@app.get("/alert/api/oncall/overrides")
+def list_overrides(rotation_name: str | None = Query(default=None)) -> dict:
+    return {"items": store.list_overrides(rotation_name)}
+
+
+@app.post("/alert/api/oncall/overrides")
+def create_override(body: OverrideBody) -> dict:
+    """临时换班：覆盖时间段内直接由指定人值班（优先于轮换）。"""
+    return store.add_override(body.rotation_name, body.member, body.start_at, body.end_at, body.reason)
+
+
+@app.delete("/alert/api/oncall/overrides/{override_id}")
+def remove_override(override_id: int) -> dict:
+    if not store.delete_override(override_id):
+        raise HTTPException(status_code=404, detail="override not found")
+    return {"ok": True, "id": override_id}
 
 
 @app.delete("/alert/api/oncall/{name}")
@@ -534,7 +565,8 @@ def preview_route(payload: dict) -> dict:
     routes = store.list_routes()
     names, route_name = routing.pick_channels(payload, routes)
     channels = store.channels_by_names(names) if names else []
-    oncall = routing.oncall_for_service(str(payload.get("service") or ""), store.list_rotations())
+    oncall = routing.oncall_for_service(str(payload.get("service") or ""), store.list_rotations(),
+                                       store.list_overrides())
     return {
         "matched_route": route_name,
         "channels": [c["name"] for c in channels] or ["default(fallback)"],

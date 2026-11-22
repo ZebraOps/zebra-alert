@@ -179,7 +179,8 @@ def deliver(row: dict, kind: str) -> list[dict]:
         channels = [{"name": "default", "kind": "feishu", "config": {}}]
         used_route = used_route or "fallback-default"
 
-    oncall = routing.oncall_for_service(str(row.get("service") or ""), store.list_rotations())
+    oncall = routing.oncall_for_service(str(row.get("service") or ""), store.list_rotations(),
+                                       store.list_overrides())
     if oncall and oncall.get("member"):
         text += f"\n当前值班：{oncall['member']}（{oncall.get('rotation')}）"
 

@@ -459,22 +459,26 @@ def delete_route(name: str) -> bool:
 
 def list_rotations() -> list[dict]:
     with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("""SELECT id, name, members, timezone, start_date, enabled, updated_at
+        cur.execute("""SELECT id, name, members, timezone, start_date, enabled, updated_at,
+                              period_hours, handoff_time
                        FROM oncall_rotations WHERE enabled ORDER BY id""")
         return [dict(r) for r in cur.fetchall()]
 
 
 def upsert_rotation(name: str, members: list[str], timezone: str = "Asia/Shanghai",
-                    start_date: str | None = None, enabled: bool = True) -> dict:
+                    start_date: str | None = None, enabled: bool = True,
+                    period_hours: int = 24, handoff_time: str = "09:00") -> dict:
     with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute(
-            """INSERT INTO oncall_rotations (name, members, timezone, start_date, enabled)
-               VALUES (%s, %s::jsonb, %s, COALESCE(%s::date, current_date), %s)
+            """INSERT INTO oncall_rotations (name, members, timezone, start_date, enabled, period_hours, handoff_time)
+               VALUES (%s, %s::jsonb, %s, COALESCE(%s::date, current_date), %s, %s, %s)
                ON CONFLICT (name) DO UPDATE
                   SET members=EXCLUDED.members, timezone=EXCLUDED.timezone,
-                      start_date=EXCLUDED.start_date, enabled=EXCLUDED.enabled, updated_at=now()
+                      start_date=EXCLUDED.start_date, enabled=EXCLUDED.enabled,
+                      period_hours=EXCLUDED.period_hours, handoff_time=EXCLUDED.handoff_time,
+                      updated_at=now()
                RETURNING *""",
-            (name, Json(members), timezone, start_date, enabled),
+            (name, Json(members), timezone, start_date, enabled, max(1, min(168, period_hours)), handoff_time),
         )
         return dict(cur.fetchone())
 
@@ -482,4 +486,36 @@ def upsert_rotation(name: str, members: list[str], timezone: str = "Asia/Shangha
 def delete_rotation(name: str) -> bool:
     with conn() as c, c.cursor() as cur:
         cur.execute("DELETE FROM oncall_rotations WHERE name=%s", (name,))
+        return cur.rowcount > 0
+
+
+# ---- 临时换班 ----
+def list_overrides(rotation_name: str | None = None, active_only: bool = False) -> list[dict]:
+    q = "SELECT id, rotation_name, member, start_at, end_at, reason, created_at FROM oncall_overrides"
+    cond, args = [], []
+    if rotation_name:
+        cond.append("rotation_name=%s"); args.append(rotation_name)
+    if active_only:
+        cond.append("now() BETWEEN start_at AND end_at")
+    if cond:
+        q += " WHERE " + " AND ".join(cond)
+    q += " ORDER BY start_at DESC LIMIT 200"
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(q, tuple(args))
+        return [dict(r) for r in cur.fetchall()]
+
+
+def add_override(rotation_name: str, member: str, start_at: str, end_at: str, reason: str = "") -> dict:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """INSERT INTO oncall_overrides (rotation_name, member, start_at, end_at, reason)
+               VALUES (%s, %s, %s, %s, %s) RETURNING *""",
+            (rotation_name, member, start_at, end_at, reason[:200]),
+        )
+        return dict(cur.fetchone())
+
+
+def delete_override(override_id: int) -> bool:
+    with conn() as c, c.cursor() as cur:
+        cur.execute("DELETE FROM oncall_overrides WHERE id=%s", (override_id,))
         return cur.rowcount > 0
