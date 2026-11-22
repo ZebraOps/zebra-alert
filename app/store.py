@@ -516,14 +516,35 @@ def list_overrides(rotation_name: str | None = None, active_only: bool = False) 
         return [dict(r) for r in cur.fetchall()]
 
 
-def add_override(rotation_name: str, member: str, start_at: str, end_at: str, reason: str = "") -> dict:
+def add_override(rotation_name: str, member: str, start_at, end_at, reason: str = "",
+                 allow_conflict: bool = False) -> dict:
+    """新增换班。默认先查冲突：同一时段已经有人顶班，直接报错而不是让两条记录打架。
+
+    冲突是运维里最容易被忽视的那类错——两条换班记录并存时，「现在谁值班」取决于
+    查询顺序，谁都不觉得自己配错了。所以这里宁可拒绝写入。
+    """
     with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        if not allow_conflict:
+            cur.execute(
+                """SELECT id, member, start_at, end_at, reason FROM oncall_overrides
+                   WHERE rotation_name=%s AND start_at < %s AND end_at > %s
+                   ORDER BY start_at LIMIT 1""",
+                (rotation_name, end_at, start_at),
+            )
+            hit = cur.fetchone()
+            if hit:
+                raise ValueError(
+                    f"该时段已有换班：{hit['member']} "
+                    f"{hit['start_at']:%m-%d %H:%M} → {hit['end_at']:%m-%d %H:%M}"
+                    + (f"（{hit['reason']}）" if hit.get("reason") else "")
+                )
         cur.execute(
             """INSERT INTO oncall_overrides (rotation_name, member, start_at, end_at, reason)
-               VALUES (%s, %s, %s, %s, %s) RETURNING *""",
-            (rotation_name, member, start_at, end_at, reason[:200]),
+               VALUES (%s,%s,%s,%s,%s)
+               RETURNING id, rotation_name, member, start_at, end_at, reason""",
+            (rotation_name, member, start_at, end_at, reason),
         )
-        return dict(cur.fetchone())
+        return cur.fetchone()
 
 
 def delete_override(override_id: int) -> bool:

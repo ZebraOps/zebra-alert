@@ -1,0 +1,23 @@
+=== 改班通知 + 换班冲突检测 + 事件约束修复 验收 2026-11-23 ===
+
+① 改班通知（GET/PUT /alert/api/oncall/assign）
+   PUT assign {rotation_name:default, member:通知测试, date:2026-12-12}
+   -> 200，班次 12-12 09:00 → 12-13 09:00，notified=[('default',False),('ops-webhook',True)]
+   webhook 实收正文：
+     🗓 值班变更 | default
+     通知测试 值 12-13 09:00 → 12-14 09:00
+     原因：日历上直接改班
+   default(feishu) 失败是环境问题：本地没配真飞书 webhook；不影响改班本身（失败只记日志）。
+
+② 换班冲突（POST /alert/api/oncall/overrides）
+   同段再插一条 -> 409 该时段已有换班：通知测试 12-12 09:00 → 12-13 09:00（日历上直接改班）
+   不重叠时段 -> 200 正常乙
+
+③ 顺带修的真 bug：alert_events 不接受 resolved_repeat
+   库里约束只有 8 种 kind，store 里却在写 resolved_repeat：
+     psycopg2.errors.CheckViolation: new row for relation "alert_events" ...
+   现象＝重复 resolved 事件永远没记录。修法：迁移 013 放开 kind 白名单（幂等）。
+   验证：resolved 连发两次 -> 第二次 action=resolved_repeat，事件表有行，日志无 CheckViolation。
+
+④ 单测 47/47（新增 overlaps 边界：包含/相接/相邻/跨界）
+   注意：main.py 用的是 logging 而不是 structlog，log.warning(msg, error=...) 会 TypeError，已改 %s 形式。

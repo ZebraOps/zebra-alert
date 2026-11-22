@@ -142,3 +142,13 @@ def test_add_units_month_clamps_day():
     d = _dt(2027, 1, 31, 9, 0)
     assert routing.add_units(d, "month", 1).strftime("%Y-%m-%d") == "2027-02-28"
     assert routing.add_units(d, "month", 2).strftime("%Y-%m-%d") == "2027-03-31"
+
+
+def test_overlaps_semantics():
+    """换班冲突检测：左闭右开，首尾相接不算冲突。"""
+    from datetime import datetime as _d
+    a0, a1 = _d(2026, 11, 26, 9, 0), _d(2026, 11, 27, 9, 0)
+    assert routing.overlaps(a0, a1, _d(2026, 11, 26, 10, 0), _d(2026, 11, 26, 12, 0)) is True
+    assert routing.overlaps(a0, a1, _d(2026, 11, 27, 9, 0), _d(2026, 11, 28, 9, 0)) is False
+    assert routing.overlaps(a0, a1, _d(2026, 11, 25, 9, 0), _d(2026, 11, 26, 9, 0)) is False
+    assert routing.overlaps(a0, a1, _d(2026, 11, 25, 9, 0), _d(2026, 11, 28, 9, 0)) is True

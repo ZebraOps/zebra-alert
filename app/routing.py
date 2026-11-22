@@ -198,6 +198,14 @@ def oncall_for_service(service: str, rotations: list[dict], overrides: list[dict
     return None
 
 
+def overlaps(a_start, a_end, b_start, b_end) -> bool:
+    """两个时间段是否重叠（左闭右开）。换班冲突检测就靠这条。"""
+    try:
+        return a_start < b_end and b_start < a_end
+    except TypeError:
+        return False
+
+
 def _tz_of(rotation: dict):
     tzname = str(rotation.get("timezone") or "Asia/Shanghai")
     return timezone(timedelta(hours=8)) if tzname == "Asia/Shanghai" else timezone.utc

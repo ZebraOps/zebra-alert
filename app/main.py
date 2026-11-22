@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import db, escalate, mapping, normalize, playbooks, probe, routing, signals, store
+from . import db, escalate, mapping, notify, normalize, playbooks, probe, routing, signals, store
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -545,8 +545,22 @@ def list_overrides(rotation_name: str | None = Query(default=None)) -> dict:
 
 @app.post("/alert/api/oncall/overrides")
 def create_override(body: OverrideBody) -> dict:
-    """临时换班：覆盖时间段内直接由指定人值班（优先于轮换）。"""
-    return store.add_override(body.rotation_name, body.member, body.start_at, body.end_at, body.reason)
+    """临时换班：覆盖时间段内直接由指定人值班（优先于轮换）。
+
+    时段冲突默认拒绝（409）——两条换班并存时「谁值班」取决于查询顺序，
+    这种错没人会主动发现，所以宁可不写。
+    """
+    try:
+        row = store.add_override(body.rotation_name, body.member, body.start_at, body.end_at, body.reason)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    try:
+        notify.send_shift_change(body.rotation_name, body.member,
+                                 datetime.fromisoformat(body.start_at),
+                                 datetime.fromisoformat(body.end_at), body.reason)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("值班变更通知失败（不影响改班本身）：%s", exc)
+    return row
 
 
 @app.delete("/alert/api/oncall/overrides/{override_id}")
@@ -680,8 +694,16 @@ def assign_oncall(body: AssignBody) -> dict:
     else:
         raise HTTPException(status_code=400, detail="需要 date 或 start_at/end_at")
     removed = store.delete_overrides_between(body.rotation_name, start_dt, end_dt)
-    created = store.add_override(body.rotation_name, body.member, start_dt.isoformat(), end_dt.isoformat(), "日历上直接改班")
-    return {"ok": True, "removed": removed, "override": created}
+    created = store.add_override(body.rotation_name, body.member, start_dt.isoformat(),
+                                 end_dt.isoformat(), "日历上直接改班", allow_conflict=True)
+    # 改完必须告诉被改到的人：不通知，等于这次改班没发生
+    pushed = []
+    try:
+        pushed = notify.send_shift_change(body.rotation_name, body.member,
+                                          start_dt, end_dt, "日历上直接改班", removed)
+    except Exception as exc:  # noqa: BLE001 —— 推送失败不能回滚改班
+        log.warning("值班变更通知失败（不影响改班本身）：%s", exc)
+    return {"ok": True, "removed": removed, "override": created, "notified": pushed}
 
 
 @app.get("/alert/api/stats")

@@ -211,3 +211,28 @@ def send_digest(rows: list[dict]) -> dict:
         lines.append(f"- {r['service'] or '-'} / {r['environment'] or '-'}：{r['name']}")
     ok, err = send_feishu("\n".join(lines))
     return {"sent": len(rows) if ok else 0, "error": err}
+
+
+def send_shift_change(rotation_name: str, member: str, start, end, reason: str = "",
+                      removed: int = 0) -> list[dict]:
+    """值班变更通知：改班/换班之后告诉被改到的那个人。
+
+    走和告警同一个通道层（路由命中的通道），但用一条固定文案——
+    改班不是告警，不该触发告警的路由/抑制逻辑。
+    """
+    from . import store as _store
+    text = (
+        f"🗓 值班变更 | {rotation_name}\n"
+        f"{member} 值 {start:%m-%d %H:%M} → {end:%m-%d %H:%M}"
+        + (f"\n原因：{reason}" if reason else "")
+        + (f"\n（覆盖了 {removed} 条原有安排）" if removed else "")
+    )
+    results = []
+    for ch in _store.list_channels() or []:
+        if not ch.get("enabled", True):
+            continue
+        ok, err = send_channel(ch, text)
+        results.append({"channel": ch.get("name"), "ok": ok, "error": err})
+        if not ok:
+            log.warning("值班变更推送失败 channel=%s err=%s", ch.get("name"), err)
+    return results
