@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import mapping, db, escalate, normalize, playbooks, probe, signals, store
+from . import db, escalate, mapping, normalize, playbooks, probe, routing, signals, store
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -443,6 +443,103 @@ def metrics(hours: int = Query(default=24, ge=1, le=720)) -> dict:
         "mtta_minutes": round(float(r[5] or 0), 1),
         "mttr_minutes": round(float(r[6] or 0), 1),
         "by_service": by_service,
+    }
+
+
+# ---------------- 通道 / 路由 / 值班表 ----------------
+class ChannelBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    kind: str = "feishu"
+    config: dict = Field(default_factory=dict)
+    description: str = ""
+    enabled: bool = True
+
+
+class RouteBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    priority: int = 100
+    matcher: dict = Field(default_factory=dict)
+    channel_names: list[str] = Field(default_factory=list)
+    enabled: bool = True
+
+
+class RotationBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    members: list[str] = Field(default_factory=list)
+    timezone: str = "Asia/Shanghai"
+    start_date: str | None = None
+    enabled: bool = True
+
+
+@app.get("/alert/api/channels")
+def list_channels() -> dict:
+    return {"items": store.list_channels()}
+
+
+@app.put("/alert/api/channels")
+def put_channel(body: ChannelBody) -> dict:
+    return store.upsert_channel(body.name, body.kind, body.config, body.description, body.enabled)
+
+
+@app.delete("/alert/api/channels/{name}")
+def del_channel(name: str) -> dict:
+    if not store.delete_channel(name):
+        raise HTTPException(status_code=404, detail="channel not found")
+    return {"ok": True, "name": name}
+
+
+@app.get("/alert/api/routes")
+def list_routes() -> dict:
+    return {"items": store.list_routes()}
+
+
+@app.put("/alert/api/routes")
+def put_route(body: RouteBody) -> dict:
+    return store.upsert_route(body.name, body.priority, body.matcher, body.channel_names, body.enabled)
+
+
+@app.delete("/alert/api/routes/{name}")
+def del_route(name: str) -> dict:
+    if not store.delete_route(name):
+        raise HTTPException(status_code=404, detail="route not found")
+    return {"ok": True, "name": name}
+
+
+@app.get("/alert/api/oncall")
+def list_oncall() -> dict:
+    """值班表 + 今天是谁（按自然日轮换）。"""
+    items = store.list_rotations()
+    return {"items": [{**r, "today": routing.current_oncall(r)} for r in items]}
+
+
+@app.put("/alert/api/oncall")
+def put_oncall(body: RotationBody) -> dict:
+    row = store.upsert_rotation(body.name, body.members, body.timezone, body.start_date, body.enabled)
+    return {**row, "today": routing.current_oncall(row)}
+
+
+@app.delete("/alert/api/oncall/{name}")
+def del_oncall(name: str) -> dict:
+    if not store.delete_rotation(name):
+        raise HTTPException(status_code=404, detail="rotation not found")
+    return {"ok": True, "name": name}
+
+
+@app.post("/alert/api/routes/preview")
+def preview_route(payload: dict) -> dict:
+    """按一份告警样本试路由：命中哪条、发给哪些通道、当前值班是谁。
+
+    配路由最怕「以为配上了其实没命中」，这里不发消息就能验证。
+    """
+    routes = store.list_routes()
+    names, route_name = routing.pick_channels(payload, routes)
+    channels = store.channels_by_names(names) if names else []
+    oncall = routing.oncall_for_service(str(payload.get("service") or ""), store.list_rotations())
+    return {
+        "matched_route": route_name,
+        "channels": [c["name"] for c in channels] or ["default(fallback)"],
+        "oncall": (oncall or {}).get("member", ""),
+        "rotation": (oncall or {}).get("rotation", ""),
     }
 
 

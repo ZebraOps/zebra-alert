@@ -1,2 +1,0 @@
-2026-11-22 15:24:17,785 INFO zebraalert.db schema ensured from 001_init.sql, 002_signals.sql, 003_probes.sql, 004_probe_tick_lock.sql, 005_playbooks.sql, 006_flapping.sql, 007_suppression.sql, 008_topology.sql, 009_mappings.sql
-2026-11-22 15:24:17,785 INFO zebraalert 内置调度已关闭：探测与升级改由 ZebraJob 驱动

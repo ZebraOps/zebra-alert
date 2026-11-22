@@ -388,3 +388,98 @@ def delete_mapping(name: str) -> bool:
     with conn() as c, c.cursor() as cur:
         cur.execute("DELETE FROM alert_source_mappings WHERE name=%s", (name,))
         return cur.rowcount > 0
+
+
+# ---- 通道 / 路由 / 值班表 ----
+def list_channels() -> list[dict]:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT id, name, kind, config, description, enabled, updated_at FROM alert_channels ORDER BY id")
+        return [dict(r) for r in cur.fetchall()]
+
+
+def channels_by_names(names: list[str]) -> list[dict]:
+    if not names:
+        return []
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            "SELECT id, name, kind, config, enabled FROM alert_channels WHERE name = ANY(%s) AND enabled",
+            (names,),
+        )
+        rows = {r["name"]: dict(r) for r in cur.fetchall()}
+    # 保持路由里写的顺序（先配的先用）
+    return [rows[n] for n in names if n in rows]
+
+
+def upsert_channel(name: str, kind: str, config: dict, description: str = "", enabled: bool = True) -> dict:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """INSERT INTO alert_channels (name, kind, config, description, enabled)
+               VALUES (%s, %s, %s::jsonb, %s, %s)
+               ON CONFLICT (name) DO UPDATE
+                  SET kind=EXCLUDED.kind, config=EXCLUDED.config, description=EXCLUDED.description,
+                      enabled=EXCLUDED.enabled, updated_at=now()
+               RETURNING *""",
+            (name, kind, Json(config), description[:500], enabled),
+        )
+        return dict(cur.fetchone())
+
+
+def delete_channel(name: str) -> bool:
+    with conn() as c, c.cursor() as cur:
+        cur.execute("DELETE FROM alert_channels WHERE name=%s", (name,))
+        return cur.rowcount > 0
+
+
+def list_routes() -> list[dict]:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT id, name, priority, matcher, channel_names, enabled, updated_at
+                       FROM alert_routes ORDER BY priority ASC, id ASC""")
+        return [dict(r) for r in cur.fetchall()]
+
+
+def upsert_route(name: str, priority: int, matcher: dict, channel_names: list[str], enabled: bool = True) -> dict:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """INSERT INTO alert_routes (name, priority, matcher, channel_names, enabled)
+               VALUES (%s, %s, %s::jsonb, %s::jsonb, %s)
+               ON CONFLICT (name) DO UPDATE
+                  SET priority=EXCLUDED.priority, matcher=EXCLUDED.matcher,
+                      channel_names=EXCLUDED.channel_names, enabled=EXCLUDED.enabled, updated_at=now()
+               RETURNING *""",
+            (name, int(priority), Json(matcher), Json(channel_names), enabled),
+        )
+        return dict(cur.fetchone())
+
+
+def delete_route(name: str) -> bool:
+    with conn() as c, c.cursor() as cur:
+        cur.execute("DELETE FROM alert_routes WHERE name=%s", (name,))
+        return cur.rowcount > 0
+
+
+def list_rotations() -> list[dict]:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT id, name, members, timezone, start_date, enabled, updated_at
+                       FROM oncall_rotations WHERE enabled ORDER BY id""")
+        return [dict(r) for r in cur.fetchall()]
+
+
+def upsert_rotation(name: str, members: list[str], timezone: str = "Asia/Shanghai",
+                    start_date: str | None = None, enabled: bool = True) -> dict:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """INSERT INTO oncall_rotations (name, members, timezone, start_date, enabled)
+               VALUES (%s, %s::jsonb, %s, COALESCE(%s::date, current_date), %s)
+               ON CONFLICT (name) DO UPDATE
+                  SET members=EXCLUDED.members, timezone=EXCLUDED.timezone,
+                      start_date=EXCLUDED.start_date, enabled=EXCLUDED.enabled, updated_at=now()
+               RETURNING *""",
+            (name, Json(members), timezone, start_date, enabled),
+        )
+        return dict(cur.fetchone())
+
+
+def delete_rotation(name: str) -> bool:
+    with conn() as c, c.cursor() as cur:
+        cur.execute("DELETE FROM oncall_rotations WHERE name=%s", (name,))
+        return cur.rowcount > 0

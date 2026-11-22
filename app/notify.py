@@ -116,26 +116,88 @@ def send_feishu(text: str, at_all: bool = False) -> tuple[bool, str]:
         return False, str(exc)[:200]
 
 
-def deliver(row: dict, kind: str) -> list[dict]:
-    """按路由推送并落库结果。返回每条通道的结果，便于接口直接回显。"""
-    from . import store  # 局部导入避免循环
+def send_channel(channel: dict, text: str, at_all: bool = False) -> tuple[bool, str]:
+    """按通道类型发送。channel 来自 alert_channels 表。
 
-    cfg = route_for(row["severity"])
-    results: list[dict] = []
+    - feishu ：config.webhook（缺省用全局 ZEBRA_ALERT_FEISHU_WEBHOOK）
+    - webhook：config.url，POST {"text": ...}，供企业微信/钉钉/自建网关接入
+    - log    ：只落库不发送，用来验证路由是否命中而又不打扰人
+    """
+    kind = str(channel.get("kind") or "feishu")
+    cfg = channel.get("config") or {}
+    if kind == "log":
+        return True, "log-only"
+    if kind == "webhook":
+        url = str(cfg.get("url") or "").strip()
+        if not url:
+            return False, "webhook channel 缺少 config.url"
+        payload = {"text": text}
+        if cfg.get("payload_template") == "feishu":
+            payload = {"msg_type": "text", "content": {"text": text}}
+        try:
+            with httpx.Client(timeout=8) as client:
+                resp = client.post(url, json=payload, headers=cfg.get("headers") or {})
+            return (resp.status_code < 400), ("" if resp.status_code < 400 else f"http={resp.status_code}")
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc)[:200]
+
+    # feishu
+    webhook = str(cfg.get("webhook") or settings.feishu_webhook or "").strip()
+    if not webhook:
+        return False, "no webhook configured"
+    body: dict = {"msg_type": "text", "content": {"text": ("@所有人 " if at_all else "") + text}}
+    secret = str(cfg.get("secret") or settings.feishu_secret or "")
+    if secret:
+        ts = int(time.time())
+        body["timestamp"] = str(ts)
+        body["sign"] = feishu_sign(secret, ts)
+    try:
+        with httpx.Client(timeout=8) as client:
+            resp = client.post(webhook, json=body)
+        data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+        if resp.status_code == 200 and data.get("code") in (0, None):
+            return True, ""
+        return False, f"http={resp.status_code} body={resp.text[:200]}"
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:200]
+
+
+def deliver(row: dict, kind: str) -> list[dict]:
+    """按「路由 → 通道」推送并逐条落库。返回每条通道的结果，便于接口直接回显。
+
+    找不到任何匹配路由时退回默认通道（settings 里的全局 webhook）：
+    宁可发到一个保底的地方，也不要因为「路由没配」让人彻底收不到。
+    """
+    from . import routing, store  # 局部导入避免循环
+
     text = build_text(row, kind)
-    for target in cfg.get("targets") or []:
-        channel = target.split(":", 1)[0]
-        if channel != "feishu":
-            store.record_notification(int(row["id"]), channel, target, "skipped", "unsupported channel", {"text": text})
-            results.append({"channel": channel, "status": "skipped", "error": "unsupported channel"})
-            continue
-        ok, err = send_feishu(text, at_all=bool(cfg.get("at_all")) and kind != "resolved")
-        status = "sent" if ok else ("skipped" if "no webhook" in err else "failed")
-        store.record_notification(int(row["id"]), channel, target, status, err, {"text": text})
+    routes = store.list_routes()
+    names, route_name = routing.pick_channels(row, routes)
+    channels = store.channels_by_names(names) if names else []
+    used_route = route_name
+    if not channels:
+        channels = [{"name": "default", "kind": "feishu", "config": {}}]
+        used_route = used_route or "fallback-default"
+
+    oncall = routing.oncall_for_service(str(row.get("service") or ""), store.list_rotations())
+    if oncall and oncall.get("member"):
+        text += f"\n当前值班：{oncall['member']}（{oncall.get('rotation')}）"
+
+    at_all = bool(str(row.get("severity")) == "P0" and kind != "resolved")
+    results: list[dict] = []
+    for ch in channels:
+        name = str(ch.get("name") or "unnamed")
+        ok, err = send_channel(ch, text, at_all=at_all)
+        status = "sent" if ok else ("skipped" if ("no webhook" in err or "log-only" in err) else "failed")
+        store.record_notification(int(row["id"]), name, str(ch.get("kind") or ""), status, err,
+                                  {"text": text, "route": used_route})
         if ok:
             store.mark_notified(int(row["id"]))
-            store.add_event(int(row["id"]), "notified", "", {"kind": kind, "channel": channel})
-        results.append({"channel": channel, "status": status, "error": err})
+            store.add_event(int(row["id"]), "notified", "",
+                            {"kind": kind, "channel": name, "route": used_route,
+                             "oncall": (oncall or {}).get("member") or ""})
+        results.append({"channel": name, "route": used_route, "status": status, "error": err,
+                        "oncall": (oncall or {}).get("member") or ""})
     return results
 
 

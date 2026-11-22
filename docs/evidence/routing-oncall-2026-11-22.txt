@@ -1,0 +1,32 @@
+=== 多通道推送 + 值班表 验收 2026-11-22 ===
+
+数据模型（迁移 010）：alert_channels / alert_routes / oncall_rotations
+
+① 通道（kind=webhook → 本地接收器 127.0.0.1:4131/hook）
+   PUT /alert/api/channels -> 200
+② 路由（priority=5，级别 P0 → ops-webhook）
+   PUT /alert/api/routes -> 200
+③ 值班表（members=[大明,小王]，起始日=今天）
+   PUT /alert/api/oncall -> today.member = 大明
+④ 路由预演（不发消息）
+   preview P0+pg  -> {'matched_route': 'p0-critical', 'channels': ['ops-webhook'], 'oncall': '大明'}
+   preview P2+api -> {'matched_route': 'default-all', 'channels': ['default'], 'oncall': '大明'}
+⑤ 真实推送（P0 告警入库）
+   ingest id=47 action=ingested
+   push: [('ops-webhook', 'sent', route='p0-critical', oncall='大明')]
+   webhook 收到正文：
+     🔴 **P0 告警**｜pg / prod
+     **P0RoutingDemo**
+     PG 主库连接数打满
+     首次 11-22 21:35 · 重复 1 次 · 编号 #47
+     当前值班：大明（default）
+
+⑥ 页面 /notification：路由（2）/ 通道（2）/ 值班表（1）三个页签
+   路由页签带「试：P0+pg」「试：P2+api」按钮，直接显示 命中路由 → 通道 · 值班
+   值班表页签显示 成员 / 今天谁 / 起始日
+
+单测 37/37（新增 test_routing.py 7 条：优先级命中即停、按服务兜底、名称包含、禁用路由、
+                       按日轮换、服务优先于 default、空值班表）
+
+设计取舍：命中即停（不叠加下发）；路由全不命中时退回默认通道（宁可发到保底处，
+          也不因「没配路由」让人彻底收不到）；kind=log 用于验证路由而不打扰人。
