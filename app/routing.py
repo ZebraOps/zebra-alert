@@ -127,3 +127,65 @@ def oncall_for_service(service: str, rotations: list[dict], overrides: list[dict
         if str(r.get("name") or "") == "default":
             return current_oncall(r, overrides=overrides)
     return None
+
+
+def _tz_of(rotation: dict):
+    tzname = str(rotation.get("timezone") or "Asia/Shanghai")
+    return timezone(timedelta(hours=8)) if tzname == "Asia/Shanghai" else timezone.utc
+
+
+def shift_origin(rotation: dict):
+    """第 0 班的起点：起始日 + 交接时间。"""
+    tz = _tz_of(rotation)
+    start = rotation.get("start_date") or date.today()
+    if isinstance(start, str):
+        try:
+            start = date.fromisoformat(start[:10])
+        except ValueError:
+            start = date.today()
+    hh, mm = _parse_handoff(str(rotation.get("handoff_time") or "09:00"))
+    return datetime(start.year, start.month, start.day, hh, mm, tzinfo=tz)
+
+
+def shifts_between(rotation: dict, start_dt: datetime, end_dt: datetime, overrides: list[dict] | None = None):
+    """列出 [start_dt, end_dt) 覆盖到的每个班次：(开始, 结束, 当班人, 是否换班)。
+
+    日历就是靠它铺出来的——日视图看一天里的几班，周/月视图按天聚合。
+    """
+    members = _as_list(rotation.get("members"))
+    if not members:
+        return []
+    origin = shift_origin(rotation)
+    period = max(1, int(rotation.get("period_hours") or 24))
+    step = timedelta(hours=period)
+    # 找到与区间相交的第一个班次
+    if start_dt <= origin:
+        idx = 0
+    else:
+        idx = int((start_dt - origin).total_seconds() // (period * 3600))
+    out = []
+    cur = origin + step * idx
+    guard = 0
+    while cur < end_dt and guard < 400:
+        guard += 1
+        nxt = cur + step
+        if nxt > start_dt:
+            member = members[idx % len(members)]
+            override = False
+            for ov in overrides or []:
+                if str(ov.get("rotation_name")) != str(rotation.get("name")):
+                    continue
+                try:
+                    if ov["start_at"] <= cur < ov["end_at"] or (cur <= ov["start_at"] < nxt):
+                        member = str(ov.get("member") or member)
+                        override = True
+                        break
+                except TypeError:
+                    continue
+            # start/end 是裁到查询区间后的；origin_start 是这一班真正的开始时刻
+            out.append({"start": max(cur, start_dt), "end": min(nxt, end_dt),
+                        "origin_start": cur, "member": member, "override": override,
+                        "shift_index": idx})
+        cur = nxt
+        idx += 1
+    return out

@@ -575,6 +575,88 @@ def preview_route(payload: dict) -> dict:
     }
 
 
+@app.get("/alert/api/oncall/calendar")
+def oncall_calendar(rotation: str = Query(...), start: str = Query(...), end: str = Query(...)) -> dict:
+    """日历数据：按天铺开班次（日/周/月三个维度共用同一份数据）。
+
+    start/end 用 YYYY-MM-DD（本地时区），返回每天每一班由谁值。
+    """
+    row = next((r for r in store.list_rotations() if r["name"] == rotation), None)
+    if not row:
+        raise HTTPException(status_code=404, detail="rotation not found")
+    try:
+        d0 = datetime.fromisoformat(start[:10]).replace(tzinfo=timezone(timedelta(hours=8)))
+        d1 = datetime.fromisoformat(end[:10]).replace(tzinfo=timezone(timedelta(hours=8))) + timedelta(days=1)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"日期格式应为 YYYY-MM-DD：{exc}") from exc
+    overrides = store.list_overrides(rotation)
+    shifts = routing.shifts_between(row, d0, d1, overrides)
+
+    days: dict[str, dict] = {}
+    cur = d0
+    while cur < d1:
+        key = cur.date().isoformat()
+        days[key] = {"date": key, "shifts": []}
+        cur += timedelta(days=1)
+    for sh in shifts:
+        key = sh["start"].date().isoformat()
+        if key in days:
+            days[key]["shifts"].append(
+                {"member": sh["member"], "override": sh["override"],
+                 "start": sh["start"].isoformat(), "end": sh["end"].isoformat(),
+                 "origin_start": sh["origin_start"].isoformat()}
+            )
+    for d in days.values():
+        members = [s["member"] for s in d["shifts"]]
+        d["member"] = members[0] if members else ""
+        d["override"] = any(s["override"] for s in d["shifts"])
+        d["multi_shift"] = len({m for m in members}) > 1
+    return {"rotation": rotation, "period_hours": row.get("period_hours"),
+            "handoff_time": row.get("handoff_time"), "members": row.get("members") or [],
+            "start": start, "end": end, "days": [days[k] for k in sorted(days)]}
+
+
+class AssignBody(BaseModel):
+    rotation_name: str
+    member: str
+    date: str | None = None          # 只改某一天（本地日）
+    start_at: str | None = None      # 或改指定时段（ISO8601）
+    end_at: str | None = None
+
+
+@app.put("/alert/api/oncall/assign")
+def assign_oncall(body: AssignBody) -> dict:
+    """直接在日历上改某人某天（或某时段）值班。
+
+    实现是「先清掉该时段已有的换班记录，再写一条新的」——
+    日历上点一下就该生效，不该出现两条互相打架的覆盖记录。
+    """
+    row = next((r for r in store.list_rotations() if r["name"] == body.rotation_name), None)
+    if not row:
+        raise HTTPException(status_code=404, detail="rotation not found")
+    tz = timezone(timedelta(hours=8))
+    if body.start_at and body.end_at:
+        start_dt = datetime.fromisoformat(body.start_at)
+        end_dt = datetime.fromisoformat(body.end_at)
+    elif body.date:
+        d = datetime.fromisoformat(body.date[:10]).replace(tzinfo=tz)
+        # 「改某天的班」= 改这一天开出的班次，而不是 00:00-24:00。
+        # 09:00 交接时，11-26 的班是 11-26 09:00 → 11-27 09:00；否则 11-25 的夜班会被连带换掉。
+        shifts = [s for s in routing.shifts_between(row, d, d + timedelta(days=1),
+                                                    store.list_overrides(body.rotation_name))
+                  if s["origin_start"].date() == d.date()]
+        if shifts:
+            start_dt = min(s["origin_start"] for s in shifts)
+            end_dt = max(s["origin_start"] for s in shifts) + timedelta(hours=int(row.get("period_hours") or 24))
+        else:
+            start_dt, end_dt = d, d + timedelta(days=1)
+    else:
+        raise HTTPException(status_code=400, detail="需要 date 或 start_at/end_at")
+    removed = store.delete_overrides_between(body.rotation_name, start_dt, end_dt)
+    created = store.add_override(body.rotation_name, body.member, start_dt.isoformat(), end_dt.isoformat(), "日历上直接改班")
+    return {"ok": True, "removed": removed, "override": created}
+
+
 @app.get("/alert/api/stats")
 def stats() -> dict:
     return store.stats()

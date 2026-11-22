@@ -203,6 +203,27 @@ GET  /alert/api/oncall -> 现在谁 = 替班老李（override=true，reason=老�
 P0 告警推送 -> webhook 正文：当前值班：替班老李（default）
 ```
 
+### 值班日历（日 / 周 / 月）
+
+`GET /alert/api/oncall/calendar?rotation=<名字>&start=YYYY-MM-DD&end=YYYY-MM-DD`
+把每个班次铺到日期上，前端日/周/月三个维度共用这一份数据。
+
+改班不用改轮换配置——直接把某天或某一班指给人：
+
+```
+PUT /alert/api/oncall/assign {rotation_name, date:'2026-11-26', member:'老王'}   # 改整天的班
+PUT /alert/api/oncall/assign {rotation_name, member:'小张', start_at, end_at}    # 只改某一班
+```
+
+两个关键语义：
+
+1. **「改某天的班」= 改这一天开出的班次，不是 00:00-24:00。**
+   09:00 交接、12h 两班倒时，26 号的班是 `26 09:00 → 27 09:00`；若按自然日覆盖，会把 25 号的夜班一起换掉。
+2. **先清再写。** 改班时删掉与该时段重叠的旧换班记录，避免两条覆盖互相打架。
+
+日历里每条班次都带 `origin_start`（这一班真正的开始时刻），跨夜班次靠它判断属于哪天——
+周/月只显示当天开始的班，日视图把前一日延续的班次标出来。
+
 三个刻意的取舍：
 
 1. **命中即停，不叠加**。一条告警同时进三个群，等于三个群都要重新判断要不要处理。

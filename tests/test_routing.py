@@ -1,5 +1,5 @@
 """路由匹配与值班轮换：配错了要么没人收、要么全群轰炸。"""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from app import routing
 
@@ -81,3 +81,25 @@ def test_rotation_service_then_default():
     assert routing.oncall_for_service("pg", rots)["member"] == "p"
     assert routing.oncall_for_service("api", rots)["member"] == "d"
     assert routing.oncall_for_service("api", []) is None
+
+
+def test_shifts_between_lists_shifts_for_calendar():
+    """日历要用：一天里有两班，跨夜班次裁到区间边界。"""
+    rot = {"name": "sre", "members": ["a", "b"], "start_date": "2026-11-20",
+           "handoff_time": "09:00", "period_hours": 12}
+    d0 = datetime(2026, 11, 26, 0, 0, tzinfo=timezone(timedelta(hours=8)))
+    shifts = routing.shifts_between(rot, d0, d0 + timedelta(days=1))
+    # 11-26 包含 09:00 和 21:00 两班，以及 11-25 夜班的尾巴
+    starts = [s["origin_start"].strftime("%m-%d %H:%M") for s in shifts]
+    assert "11-26 09:00" in starts and "11-26 21:00" in starts
+    # 尾巴那一条被裁到 00:00 开始
+    tail = [s for s in shifts if s["origin_start"].day == 25][0]
+    assert tail["start"].hour == 0 and tail["end"].hour == 9
+
+
+def test_shifts_between_daily_rotation():
+    rot = {"name": "sre", "members": ["a", "b"], "start_date": "2026-11-20", "handoff_time": "09:00"}
+    d0 = datetime(2026, 11, 22, 0, 0, tzinfo=timezone(timedelta(hours=8)))
+    shifts = routing.shifts_between(rot, d0, d0 + timedelta(days=1))
+    # 24h 轮换：一天内只有一个班次跨进来，成员是当时值班的人
+    assert len(shifts) <= 2 and all(s["member"] in ("a", "b") for s in shifts)

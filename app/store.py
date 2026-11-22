@@ -519,3 +519,14 @@ def delete_override(override_id: int) -> bool:
     with conn() as c, c.cursor() as cur:
         cur.execute("DELETE FROM oncall_overrides WHERE id=%s", (override_id,))
         return cur.rowcount > 0
+
+
+def delete_overrides_between(rotation_name: str, start_at, end_at) -> int:
+    """清掉与新时段重叠的换班记录（日历上改班时先清后写，避免两条打架）。"""
+    with conn() as c, c.cursor() as cur:
+        cur.execute(
+            """DELETE FROM oncall_overrides
+               WHERE rotation_name=%s AND start_at < %s AND end_at > %s""",
+            (rotation_name, end_at, start_at),
+        )
+        return cur.rowcount
