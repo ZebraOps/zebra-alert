@@ -384,6 +384,68 @@ def ingest_mapped(name: str, payload: dict, x_alert_token: str | None = Header(d
     return {"source": name, "results": results}
 
 
+# ---------------- 告警质量度量 ----------------
+@app.get("/alert/api/metrics")
+def metrics(hours: int = Query(default=24, ge=1, le=720)) -> dict:
+    """回答「降噪到底有没有用」——数量看不出来，得看质量。
+
+    指标口径（都写清楚，避免各自解释）：
+      total           窗口内新入库的告警条数（含已恢复）
+      suppressed_ratio 被父告警压住的比例（越高说明层级噪声越多）
+      flapping_ratio  抖动告警占比（反复恢复又触发）
+      dedup_ratio     平均重复次数（同一条被反复报了几次 → 去重省下的推送量）
+      mtta_minutes    平均确认时延（ack_at - starts_at）
+      mttr_minutes    平均恢复时延（ends_at - starts_at）
+      short_lived_ratio 5 分钟内就恢复的占比：偏高通常意味着规则过于敏感
+    """
+    with db.conn() as c, c.cursor() as cur:
+        cur.execute(
+            """SELECT count(*) FILTER (WHERE true) AS total,
+                      count(*) FILTER (WHERE suppressed_by IS NOT NULL) AS suppressed,
+                      count(*) FILTER (WHERE flapping) AS flapping,
+                      count(*) FILTER (WHERE ends_at IS NOT NULL AND ends_at - starts_at < interval '5 minutes') AS short_lived,
+                      coalesce(avg(repeat_count), 0) AS avg_repeat,
+                      coalesce(avg(EXTRACT(EPOCH FROM (ack_at - starts_at)) / 60.0)
+                               FILTER (WHERE ack_at IS NOT NULL), 0) AS mtta_min,
+                      coalesce(avg(EXTRACT(EPOCH FROM (ends_at - starts_at)) / 60.0)
+                               FILTER (WHERE ends_at IS NOT NULL), 0) AS mttr_min
+               FROM alerts
+               WHERE starts_at > now() - (%s || ' hours')::interval""",
+            (hours,),
+        )
+        r = cur.fetchone()
+        total = int(r[0] or 0)
+        cur.execute(
+            """SELECT coalesce(service, '-') AS service,
+                      count(*) AS n,
+                      count(*) FILTER (WHERE flapping) AS flap,
+                      coalesce(avg(repeat_count), 0) AS avg_repeat
+               FROM alerts
+               WHERE starts_at > now() - (%s || ' hours')::interval
+               GROUP BY 1 ORDER BY n DESC LIMIT 8""",
+            (hours,),
+        )
+        by_service = [
+            {"service": x[0], "count": int(x[1]), "flapping": int(x[2]), "avg_repeat": round(float(x[3]), 2)}
+            for x in cur.fetchall()
+        ]
+
+    def ratio(a, b):
+        return round(a / b, 4) if b else 0.0
+
+    return {
+        "window_hours": hours,
+        "total": total,
+        "suppressed_ratio": ratio(int(r[1] or 0), total),
+        "flapping_ratio": ratio(int(r[2] or 0), total),
+        "short_lived_ratio": ratio(int(r[3] or 0), total),
+        "avg_repeat": round(float(r[4] or 0), 2),
+        "mtta_minutes": round(float(r[5] or 0), 1),
+        "mttr_minutes": round(float(r[6] or 0), 1),
+        "by_service": by_service,
+    }
+
+
 @app.get("/alert/api/stats")
 def stats() -> dict:
     return store.stats()
