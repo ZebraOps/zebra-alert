@@ -196,10 +196,42 @@ def ack(alert_id: int, body: AckBody) -> dict:
     return {"ok": True, "id": alert_id, "ack_by": row["ack_by"]}
 
 
+class BulkBody(BaseModel):
+    ids: list[int] = Field(default_factory=list, max_length=200)
+    actor: str = Field(default="ops", max_length=64)
+
+
+@app.post("/alert/api/alerts/ack-batch")
+def ack_batch(body: BulkBody) -> dict:
+    """批量确认（单次最多 200 条）。
+
+    上限是刻意的：一次「全选 + 确认」把 3000 条未读刷成已读，
+    等于把告警系统关掉。真要处理上千条，应该先收敛规则，不是批量点确认。
+    """
+    if not body.ids:
+        raise HTTPException(status_code=400, detail="ids 不能为空")
+    if len(body.ids) > 200:
+        raise HTTPException(status_code=400, detail="单次最多 200 条，请分批处理")
+    return {"ok": True, **store.ack_bulk(body.ids, body.actor)}
+
+
 class SilenceBody(BaseModel):
     minutes: int = Field(default=60, ge=1, le=10080)
     reason: str = ""
     actor: str = "ops"
+
+
+@app.post("/alert/api/alerts/silence-batch")
+def silence_batch(body: BulkBody, minutes: int = Query(default=60, ge=1, le=10080),
+                  reason: str = Query(default="")) -> dict:
+    """批量静默。静默只停止推送，不改告警状态——恢复通知仍会发。"""
+    if not body.ids:
+        raise HTTPException(status_code=400, detail="ids 不能为空")
+    if len(body.ids) > 200:
+        raise HTTPException(status_code=400, detail="单次最多 200 条，请分批处理")
+    until = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    res = store.silence_bulk(body.ids, until, body.actor, reason)
+    return {"ok": True, "silenced_until": until.isoformat(), **res}
 
 
 @app.post("/alert/api/alerts/{alert_id}/silence")

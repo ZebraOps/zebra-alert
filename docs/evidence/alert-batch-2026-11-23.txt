@@ -1,0 +1,30 @@
+=== 告警批量确认 / 批量静默 验收 2026-11-23 ===
+
+背景：一次故障常连带几十条从属告警，逐条点确认的结果是没人点——MTTA 长期为 0。
+
+① 后端
+   POST /alert/api/alerts/ack-batch      body {ids, actor}（单次 ≤200）
+   POST /alert/api/alerts/silence-batch  query minutes/reason + body {ids, actor}
+   返回 {ok, updated:[...], missing:[...]}；每条写 alert_events（payload.batch=true）
+
+② 实测（本机）
+   ack-batch {ids:[38,39,40]} -> 200 updated [38,39,40] missing []
+   silence-batch minutes=30  -> 200 updated [38,39,40] until 2026-11-23T12:39:18Z
+   不存在 id -> 200 updated [] missing [999999]（不报错，告诉调用方哪些没改成）
+   201 条 -> 422（Pydantic max_length=200）；空 ids -> 400
+   页面点击「批量确认」后 DB：acked_last_2min=20、acked_events(batch)=23
+   页面点击「批量静默」后 DB：silenced_active=20、silence_batch_events=23
+
+③ 前端（告警中心）
+   表格多选（已恢复的行禁选：已完成的不该被「处理」）
+   选中后工具条出现：已选 N 条 / 批量确认 / 批量静默 / 取消选择
+   静默弹窗：时长 30m·1h·4h·24h + 原因（记进事件流），并写明「静默只停推、恢复仍推」
+   单行勾选实测：已选 1 条、selected 行数 1
+
+④ 边界（刻意的）
+   - 单次上限 200：一次「全选确认」把三千条刷成已读，等于把告警系统关掉
+   - 已恢复告警不可勾选：确认动作只对「还在响」的有意义
+   - 静默 ≠ 确认：静默停推不改状态；确认才是「我看到了」
+
+⑤ RBAC：functions 336 批量确认 / 337 批量静默，角色 3（运维）/4（高危）已绑
+   只读角色（2）不绑：确认/静默都是写动作

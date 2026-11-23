@@ -301,6 +301,28 @@ POST /alert/api/oncall/overrides（与已有换班重叠）
 实测（本机）：`default 0/1 失败（no webhook configured）`、`ops-webhook 6/6 100%`、
 `feishu / route 全是 skipped → 无投递`。
 
+## 六点九、批量确认 / 批量静默
+
+一次故障常常连带几十条从属告警。逐条点「确认」的结果不是效率低，是**没人点**——
+MTTA 长期为 0 就是这件事的直接证据。
+
+```
+POST /alert/api/alerts/ack-batch      {ids:[...], actor}      # 单次 ≤200
+POST /alert/api/alerts/silence-batch?minutes=60&reason=...   {ids:[...], actor}
+→ {ok:true, updated:[38,39,40], missing:[]}
+```
+
+三个刻意的边界：
+
+1. **单次上限 200 条。** 真要「全选确认」三千条，等于把告警系统关掉；那说明该去收敛规则，
+   而不是批量点确认。
+2. **已恢复的告警不可勾选。** 确认动作只对「还在响」的有意义，给已完成的事情签字是自欺。
+3. **静默 ≠ 确认。** 静默只停推送、不改状态，恢复通知仍会发；确认才是「我看到了」。
+   两者在事件流里分别是 `silenced` / `acked`，批量执行的带 `payload.batch=true`。
+
+接口返回 `missing`（刚才不存在、没改到的 id）而不是整体报错——批量操作里最常见的情况就是
+「列表是 10 秒前刷的」，得让调用方知道哪几条没生效。
+
 ## 六点七、字段映射模板（新接一个源 ≤ 30 分钟）
 
 接入新来源不该改代码。三步，全程配置：

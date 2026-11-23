@@ -625,3 +625,44 @@ def metrics_series(hours: int = 24) -> list[dict]:
             (hours,),
         )
         return [dict(r) for r in cur.fetchall()]
+
+
+def ack_bulk(ids: list[int], actor: str) -> dict:
+    """批量确认。一条 SQL 处理完，返回真正被改到的主键。
+
+    为什么要有批量：一次故障常常连带几十条从属告警，逐条点确认的结果是**没人点**——
+    MTTA 长期为 0 就是这件事的直接后果。
+    """
+    if not ids:
+        return {"updated": [], "missing": []}
+    now = datetime.now(timezone.utc)
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """UPDATE alerts SET ack_at=%s, ack_by=%s, updated_at=%s
+               WHERE id = ANY(%s) RETURNING id""",
+            (now, actor[:64], now, ids),
+        )
+        updated = [r["id"] for r in cur.fetchall()]
+    for aid in updated:
+        add_event(aid, "acked", actor, {"batch": True})
+    missing = [i for i in ids if i not in set(updated)]
+    return {"updated": updated, "missing": missing}
+
+
+def silence_bulk(ids: list[int], until: datetime, actor: str, reason: str = "") -> dict:
+    """批量静默。静默是「暂时不推」，不是「标记已处理」——所以 ack 与 silence 是两个动作。"""
+    if not ids:
+        return {"updated": [], "missing": []}
+    now = datetime.now(timezone.utc)
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """UPDATE alerts SET silenced_until=%s, updated_at=%s
+               WHERE id = ANY(%s) RETURNING id""",
+            (until, now, ids),
+        )
+        updated = [r["id"] for r in cur.fetchall()]
+    for aid in updated:
+        add_event(aid, "silenced", actor,
+                  {"until": until.isoformat(), "reason": reason, "batch": True})
+    missing = [i for i in ids if i not in set(updated)]
+    return {"updated": updated, "missing": missing}
