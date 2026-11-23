@@ -165,3 +165,49 @@ def test_channel_health_rate_semantics():
     assert rate(9, 1, 3) == 0.9
     assert rate(0, 4, 0) == 0.0
     assert rate(0, 0, 7) is None  # 全是 skipped -> 没有可判定的成功率
+
+
+# ── 工作日 / 节假日 ──
+
+def test_is_working_day_basics():
+    from datetime import date as _date
+    # 2026-11-27 周五 / 11-28 周六 / 11-30 周一
+    assert routing.is_working_day(_date(2026, 11, 27)) is True
+    assert routing.is_working_day(_date(2026, 11, 28)) is False
+    # 调休上班：周六也算工作日（中国的「补班」）
+    assert routing.is_working_day(_date(2026, 11, 28), {"2026-11-28": "workday"}) is True
+    # 节假日：周三也休息
+    assert routing.is_working_day(_date(2026, 11, 25), {"2026-11-25": "holiday"}) is False
+
+
+def test_workdays_only_keeps_friday_person_on_weekend():
+    """只在工作日交接：周六周日仍由周五那位继续——周末出事也有人。"""
+    rot = {"name": "sre", "members": ["a", "b"], "start_date": "2026-11-27",
+           "handoff_time": "09:00", "period_unit": "day", "period_count": 1,
+           "workdays_only": True}
+    # 11-27 周五 10:00 -> a；11-28 周六 10:00 -> 仍是 a；11-30 周一 10:00 -> b
+    assert routing.current_oncall(rot, _utc(2026, 11, 27, 2, 0))["member"] == "a"
+    assert routing.current_oncall(rot, _utc(2026, 11, 28, 2, 0))["member"] == "a"
+    assert routing.current_oncall(rot, _utc(2026, 11, 30, 2, 0))["member"] == "b"
+
+
+def test_workdays_only_skips_holiday():
+    rot = {"name": "sre", "members": ["a", "b", "c"], "start_date": "2026-11-23",
+           "handoff_time": "09:00", "period_unit": "day", "period_count": 1,
+           "workdays_only": True}
+    hol = {"2026-11-24": "holiday"}   # 周二放假
+    # 11-23 周一 a；11-25 周三（跳过周二）-> b，不是 c
+    assert routing.current_oncall(rot, _utc(2026, 11, 23, 2, 0), holidays=hol)["member"] == "a"
+    assert routing.current_oncall(rot, _utc(2026, 11, 25, 2, 0), holidays=hol)["member"] == "b"
+
+
+def test_workdays_only_calendar_intervals_span_weekend():
+    rot = {"name": "sre", "members": ["a", "b"], "start_date": "2026-11-27",
+           "handoff_time": "09:00", "period_unit": "day", "period_count": 1,
+           "workdays_only": True}
+    d0 = datetime(2026, 11, 27, 0, 0, tzinfo=timezone(timedelta(hours=8)))
+    shifts = routing.shifts_between(rot, d0, d0 + timedelta(days=4))
+    # 周五 09:00 -> 周一 09:00 是一个连续班次（跨过周末）
+    first = shifts[0]
+    assert first["origin_start"].day == 27 and first["origin_end"].day == 30
+    assert first["member"] == "a"

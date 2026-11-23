@@ -505,6 +505,7 @@ class RotationBody(BaseModel):
     handoff_time: str = "09:00"     # 交接时刻（本地时区）
     period_unit: str | None = None  # hour | day | week | month
     period_count: int | None = None  # 每几个单位换一班
+    workdays_only: bool = False     # 只在工作日交接（仅日周期生效）
 
 
 class OverrideBody(BaseModel):
@@ -578,11 +579,12 @@ def list_oncall() -> dict:
     """值班表 + 现在是谁（班次轮换 + 临时换班优先）。"""
     items = store.list_rotations()
     overrides = store.list_overrides()
+    hol = store.holiday_map()
     out = []
     for r in items:
         unit, count = routing.period_of(r)
         out.append({**r, "period_unit": unit, "period_count": count,
-                    "today": routing.current_oncall(r, overrides=overrides)})
+                    "today": routing.current_oncall(r, overrides=overrides, holidays=hol)})
     return {"items": out, "overrides": overrides}
 
 
@@ -590,7 +592,7 @@ def list_oncall() -> dict:
 def put_oncall(body: RotationBody) -> dict:
     row = store.upsert_rotation(body.name, body.members, body.timezone, body.start_date,
                                 body.enabled, body.period_hours, body.handoff_time,
-                                body.period_unit, body.period_count)
+                                body.period_unit, body.period_count, body.workdays_only)
     return {**row, "today": routing.current_oncall(row, overrides=store.list_overrides())}
 
 
@@ -684,6 +686,36 @@ def lookup_contact(name: str = Query(...), channel: str = Query(default="feishu"
     return {"name": name, "channel": channel, "external_id": ext, "bound": bool(ext)}
 
 
+class HolidayBody(BaseModel):
+    day: str = Field(min_length=8, max_length=10)   # YYYY-MM-DD
+    name: str = ""
+    kind: str = "holiday"                            # holiday 休息 / workday 调休上班
+    note: str = ""
+
+
+@app.get("/alert/api/oncall/holidays")
+def list_holidays(from_date: str | None = Query(default=None, alias="from"),
+                  to_date: str | None = Query(default=None, alias="to")) -> dict:
+    items = store.list_holidays(from_date, to_date)
+    return {"items": items, "count": len(items),
+            "holidays": sum(1 for i in items if i["kind"] == "holiday"),
+            "workdays": sum(1 for i in items if i["kind"] == "workday")}
+
+
+@app.put("/alert/api/oncall/holidays")
+def put_holiday(body: HolidayBody) -> dict:
+    if body.kind not in ("holiday", "workday"):
+        raise HTTPException(status_code=400, detail="kind 只能是 holiday 或 workday")
+    return store.upsert_holiday(body.day, body.name, body.kind, body.note)
+
+
+@app.delete("/alert/api/oncall/holidays/{day}")
+def delete_holiday(day: str) -> dict:
+    if not store.delete_holiday(day):
+        raise HTTPException(status_code=404, detail="not found")
+    return {"ok": True, "day": day}
+
+
 @app.get("/alert/api/oncall/calendar")
 def oncall_calendar(rotation: str = Query(...), start: str = Query(...), end: str = Query(...)) -> dict:
     """日历数据：按天铺开班次（日/周/月三个维度共用同一份数据）。
@@ -699,7 +731,9 @@ def oncall_calendar(rotation: str = Query(...), start: str = Query(...), end: st
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"日期格式应为 YYYY-MM-DD：{exc}") from exc
     overrides = store.list_overrides(rotation)
-    shifts = routing.shifts_between(row, d0, d1, overrides)
+    hol_rows = store.list_holidays(start[:10], end[:10])
+    hol = {r["day"]: r["kind"] for r in hol_rows}
+    shifts = routing.shifts_between(row, d0, d1, overrides, holidays=hol)
 
     days: dict[str, dict] = {}
     cur = d0
@@ -726,7 +760,13 @@ def oncall_calendar(rotation: str = Query(...), start: str = Query(...), end: st
                 })
             day += timedelta(days=1)
 
+    holiday_info = {r["day"]: r for r in hol_rows}
     for d in days.values():
+        dd = datetime.fromisoformat(d["date"]).date()
+        info = holiday_info.get(d["date"])
+        d["working_day"] = routing.is_working_day(dd, hol)
+        d["holiday"] = (info or {}).get("name") or ""
+        d["day_kind"] = (info or {}).get("kind") or ("weekend" if dd.weekday() >= 5 else "")
         if not d["shifts"]:
             d.update({"member": "", "override": False, "multi_shift": False})
             continue
@@ -771,7 +811,8 @@ def assign_oncall(body: AssignBody) -> dict:
         # 「改某天的班」= 改这一天开出的班次，而不是 00:00-24:00。
         # 09:00 交接时，11-26 的班是 11-26 09:00 → 11-27 09:00；否则 11-25 的夜班会被连带换掉。
         shifts = [s for s in routing.shifts_between(row, d, d + timedelta(days=1),
-                                                    store.list_overrides(body.rotation_name))
+                                                    store.list_overrides(body.rotation_name),
+                                                    holidays=store.holiday_map())
                   if s["origin_start"].date() == d.date()]
         if shifts:
             start_dt = min(s["origin_start"] for s in shifts)

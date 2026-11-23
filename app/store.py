@@ -467,7 +467,7 @@ def delete_route(name: str) -> bool:
 def list_rotations() -> list[dict]:
     with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""SELECT id, name, members, timezone, start_date, enabled, updated_at,
-                              period_hours, handoff_time, period_unit, period_count
+                              period_hours, handoff_time, period_unit, period_count, workdays_only
                        FROM oncall_rotations WHERE enabled ORDER BY id""")
         return [dict(r) for r in cur.fetchall()]
 
@@ -475,7 +475,8 @@ def list_rotations() -> list[dict]:
 def upsert_rotation(name: str, members: list[str], timezone: str = "Asia/Shanghai",
                     start_date: str | None = None, enabled: bool = True,
                     period_hours: int = 24, handoff_time: str = "09:00",
-                    period_unit: str | None = None, period_count: int | None = None) -> dict:
+                    period_unit: str | None = None, period_count: int | None = None,
+                    workdays_only: bool = False) -> dict:
     if not period_unit:
         unit, cnt = routing.period_of({"period_hours": period_hours})
     else:
@@ -484,8 +485,9 @@ def upsert_rotation(name: str, members: list[str], timezone: str = "Asia/Shangha
     with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute(
             """INSERT INTO oncall_rotations (name, members, timezone, start_date, enabled,
-                                            period_hours, handoff_time, period_unit, period_count, updated_at)
-               VALUES (%s,%s::jsonb,%s,COALESCE(%s::date, CURRENT_DATE),%s,%s,%s,%s,%s,now())
+                                            period_hours, handoff_time, period_unit, period_count,
+                                            workdays_only, updated_at)
+               VALUES (%s,%s::jsonb,%s,COALESCE(%s::date, CURRENT_DATE),%s,%s,%s,%s,%s,%s,now())
                ON CONFLICT (name) DO UPDATE SET
                  members=EXCLUDED.members, timezone=EXCLUDED.timezone,
                  start_date=COALESCE(%s::date, oncall_rotations.start_date),
@@ -493,9 +495,9 @@ def upsert_rotation(name: str, members: list[str], timezone: str = "Asia/Shangha
                  handoff_time=EXCLUDED.handoff_time, period_unit=EXCLUDED.period_unit,
                  period_count=EXCLUDED.period_count, updated_at=now()
                RETURNING id, name, members, timezone, start_date, enabled, updated_at,
-                         period_hours, handoff_time, period_unit, period_count""",
+                         period_hours, handoff_time, period_unit, period_count, workdays_only""",
             (name, json.dumps(members), timezone, start_date, enabled, hours, handoff_time,
-             unit, cnt, start_date),
+             unit, cnt, bool(workdays_only), start_date),
         )
         return cur.fetchone()
 
@@ -710,3 +712,39 @@ def contact_lookup(name: str, channel: str) -> str:
         )
         row = cur.fetchone()
         return str(row[0]) if row else ""
+
+
+# ---- 节假日 / 调休 ----
+def list_holidays(from_date: str | None = None, to_date: str | None = None) -> list[dict]:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """SELECT to_char(day, 'YYYY-MM-DD') AS day, name, kind, note
+                 FROM oncall_holidays
+                WHERE (%s::date IS NULL OR day >= %s::date)
+                  AND (%s::date IS NULL OR day <= %s::date)
+                ORDER BY day""",
+            (from_date, from_date, to_date, to_date),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def holiday_map(from_date: str | None = None, to_date: str | None = None) -> dict[str, str]:
+    """{日期: kind} —— 值班计算只要这个形状。"""
+    return {r["day"]: r["kind"] for r in list_holidays(from_date, to_date)}
+
+
+def upsert_holiday(day: str, name: str = "", kind: str = "holiday", note: str = "") -> dict:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """INSERT INTO oncall_holidays (day, name, kind, note) VALUES (%s::date,%s,%s,%s)
+               ON CONFLICT (day) DO UPDATE SET name=EXCLUDED.name, kind=EXCLUDED.kind, note=EXCLUDED.note
+               RETURNING to_char(day,'YYYY-MM-DD') AS day, name, kind, note""",
+            (day, name, kind, note),
+        )
+        return cur.fetchone()
+
+
+def delete_holiday(day: str) -> bool:
+    with conn() as c, c.cursor() as cur:
+        cur.execute("DELETE FROM oncall_holidays WHERE day=%s::date", (day,))
+        return cur.rowcount > 0

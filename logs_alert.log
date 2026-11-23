@@ -1,0 +1,2 @@
+2026-11-23 21:05:45,645 INFO zebraalert.db schema ensured from 001_init.sql, 002_signals.sql, 003_probes.sql, 004_probe_tick_lock.sql, 005_playbooks.sql, 006_flapping.sql, 007_suppression.sql, 008_topology.sql, 009_mappings.sql, 010_routing.sql, 011_oncall_shifts.sql, 012_period_units.sql, 013_event_kinds.sql, 014_push_kinds.sql, 015_contacts.sql, 016_workdays.sql
+2026-11-23 21:05:45,646 INFO zebraalert 内置调度已关闭：探测与升级改由 ZebraJob 驱动

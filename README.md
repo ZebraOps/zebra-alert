@@ -286,6 +286,27 @@ POST /alert/api/oncall/overrides（与已有换班重叠）
 页面：`通知路由`（`/notification`）三个页签；路由页签带「试：P0+pg」「试：P2+api」直接显示
 命中哪条路由、发给谁、今天谁值班。
 
+#### 工作日 / 节假日：周末也要有人
+
+自然日轮换的问题是**周末和春节照常换人**——而「今天没人值班」比「换错人」更危险。
+所以加了两样东西：
+
+```
+PUT /alert/api/oncall {..., workdays_only: true}     # 只在工作日交接
+PUT /alert/api/oncall/holidays {day:'2026-10-01', name:'国庆', kind:'holiday'}
+PUT /alert/api/oncall/holidays {day:'2026-10-11', name:'补班', kind:'workday'}
+```
+
+规则：
+
+- **非工作日由上一个工作日的人继续值**，不是「今天无人」。周末出的事仍然找得到人。
+- **调休上班（`kind=workday`）按工作日算。** 只按 weekday 判断会把「周六补班」当休息日，
+  于是周六不交接、整条值班表错位一天。
+- **只对「日」周期生效。** 周/月轮换的语义是「这周/这月归谁」，把周末剔掉会让「一周」变成 5 天。
+
+日历接口每天多带 `working_day` / `day_kind` / `holiday`，页面把非工作日淡化标「休」、
+调休标「班」，跨周末的班次显示成一个连续区间。
+
 #### 值班 @ 到人（不然只是正文里写了个名字）
 
 飞书 @ 人需要 `open_id`，而值班表里存的是名字。所以有了 `contact_bindings`：
