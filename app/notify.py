@@ -100,7 +100,7 @@ def send_feishu(text: str, at_all: bool = False) -> tuple[bool, str]:
     webhook = settings.feishu_webhook
     if not webhook:
         return False, "no webhook configured"
-    body: dict = {"msg_type": "text", "content": {"text": ("@所有人 " if at_all else "") + text}}
+    body: dict = {"msg_type": "text", "content": {"text": at_prefix + text}}
     if settings.feishu_secret:
         ts = int(time.time())
         body["timestamp"] = str(ts)
@@ -116,7 +116,28 @@ def send_feishu(text: str, at_all: bool = False) -> tuple[bool, str]:
         return False, str(exc)[:200]
 
 
-def send_channel(channel: dict, text: str, at_all: bool = False) -> tuple[bool, str]:
+def _mentions_for(member: str, kind: str) -> list[tuple[str, str]]:
+    """值班人 → [(external_id, name)]。查不到绑定就返回空：**宁可只发纯文本，也不 @ 错人**。"""
+    if not member:
+        return []
+    # 只有飞书认 <at>；其他通道保持纯文本
+    channel_key = "feishu" if kind == "feishu" else kind
+    try:
+        from . import store as _store
+        eid = _store.contact_lookup(member, channel_key)
+    except Exception:  # noqa: BLE001 —— 绑定表查不到不影响发消息
+        return []
+    return [(eid, member)] if eid else []
+
+
+def _at_tag(external_id: str, name: str) -> str:
+    """飞书文本消息的 @ 语法：<at user_id="ou_xxx">名字</at>。
+    user_id="all" 是 @所有人。注意它必须出现在 text 里，飞书才会真的弹出提醒。"""
+    return f'<at user_id="{external_id}">{name}</at>'
+
+
+def send_channel(channel: dict, text: str, at_all: bool = False,
+                 mentions: list[tuple[str, str]] | None = None) -> tuple[bool, str]:
     """按通道类型发送。channel 来自 alert_channels 表。
 
     - feishu ：config.webhook（缺省用全局 ZEBRA_ALERT_FEISHU_WEBHOOK）
@@ -125,15 +146,22 @@ def send_channel(channel: dict, text: str, at_all: bool = False) -> tuple[bool, 
     """
     kind = str(channel.get("kind") or "feishu")
     cfg = channel.get("config") or {}
+    # 只有飞书认 <at> 语法；webhook/log 保持纯文本（原文里已有「当前值班：X」）
+    at_prefix = ""
+    if kind == "feishu":
+        if at_all:
+            at_prefix = _at_tag("all", "所有人") + " "
+        if mentions:
+            at_prefix += "".join(_at_tag(eid, nm) + " " for eid, nm in mentions if eid)
     if kind == "log":
         return True, "log-only"
     if kind == "webhook":
         url = str(cfg.get("url") or "").strip()
         if not url:
             return False, "webhook channel 缺少 config.url"
-        payload = {"text": text}
+        payload = {"text": at_prefix + text}
         if cfg.get("payload_template") == "feishu":
-            payload = {"msg_type": "text", "content": {"text": text}}
+            payload = {"msg_type": "text", "content": {"text": at_prefix + text}}
         try:
             with httpx.Client(timeout=8) as client:
                 resp = client.post(url, json=payload, headers=cfg.get("headers") or {})
@@ -145,7 +173,7 @@ def send_channel(channel: dict, text: str, at_all: bool = False) -> tuple[bool, 
     webhook = str(cfg.get("webhook") or settings.feishu_webhook or "").strip()
     if not webhook:
         return False, "no webhook configured"
-    body: dict = {"msg_type": "text", "content": {"text": ("@所有人 " if at_all else "") + text}}
+    body: dict = {"msg_type": "text", "content": {"text": at_prefix + text}}
     secret = str(cfg.get("secret") or settings.feishu_secret or "")
     if secret:
         ts = int(time.time())
@@ -181,14 +209,16 @@ def deliver(row: dict, kind: str) -> list[dict]:
 
     oncall = routing.oncall_for_service(str(row.get("service") or ""), store.list_rotations(),
                                        store.list_overrides())
-    if oncall and oncall.get("member"):
-        text += f"\n当前值班：{oncall['member']}（{oncall.get('rotation')}）"
+    oncall_member = str((oncall or {}).get("member") or "")
+    if oncall_member:
+        text += f"\n当前值班：{oncall_member}（{oncall.get('rotation')}）"
 
     at_all = bool(str(row.get("severity")) == "P0" and kind != "resolved")
     results: list[dict] = []
     for ch in channels:
         name = str(ch.get("name") or "unnamed")
-        ok, err = send_channel(ch, text, at_all=at_all)
+        mentions = _mentions_for(oncall_member, str(ch.get("kind") or "feishu"))
+        ok, err = send_channel(ch, text, at_all=at_all, mentions=mentions)
         status = "sent" if ok else ("skipped" if ("no webhook" in err or "log-only" in err) else "failed")
         store.record_notification(int(row["id"]), name, str(ch.get("kind") or ""), status, err,
                                   {"text": text, "route": used_route})
@@ -231,7 +261,7 @@ def send_shift_change(rotation_name: str, member: str, start, end, reason: str =
     for ch in _store.list_channels() or []:
         if not ch.get("enabled", True):
             continue
-        ok, err = send_channel(ch, text)
+        ok, err = send_channel(ch, text, mentions=_mentions_for(member, str(ch.get("kind") or "feishu")))
         results.append({"channel": ch.get("name"), "ok": ok, "error": err})
         # 值班变更不是告警（alert_id=None），但必须进推送表：
         # 通道健康度如果只统计告警推送，值班那条链路挂了你永远看不到。

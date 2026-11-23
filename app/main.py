@@ -652,6 +652,38 @@ def preview_route(payload: dict) -> dict:
     }
 
 
+class ContactBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    channel: str = Field(default="feishu", max_length=32)
+    external_id: str = Field(min_length=1, max_length=128)
+    note: str = ""
+    enabled: bool = True
+
+
+@app.get("/alert/api/contacts")
+def list_contacts() -> dict:
+    """值班人 → 通道外部 ID（飞书 open_id 等）。没有绑定就只发纯文本，不猜。"""
+    return {"items": store.list_contacts()}
+
+
+@app.put("/alert/api/contacts")
+def put_contact(body: ContactBody) -> dict:
+    return store.upsert_contact(body.name, body.channel, body.external_id, body.note, body.enabled)
+
+
+@app.delete("/alert/api/contacts/{name}")
+def delete_contact(name: str, channel: str = Query(default="feishu")) -> dict:
+    if not store.delete_contact(name, channel):
+        raise HTTPException(status_code=404, detail="contact not found")
+    return {"ok": True, "name": name, "channel": channel}
+
+
+@app.get("/alert/api/contacts/lookup")
+def lookup_contact(name: str = Query(...), channel: str = Query(default="feishu")) -> dict:
+    ext = store.contact_lookup(name, channel)
+    return {"name": name, "channel": channel, "external_id": ext, "bound": bool(ext)}
+
+
 @app.get("/alert/api/oncall/calendar")
 def oncall_calendar(rotation: str = Query(...), start: str = Query(...), end: str = Query(...)) -> dict:
     """日历数据：按天铺开班次（日/周/月三个维度共用同一份数据）。

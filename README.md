@@ -286,6 +286,27 @@ POST /alert/api/oncall/overrides（与已有换班重叠）
 页面：`通知路由`（`/notification`）三个页签；路由页签带「试：P0+pg」「试：P2+api」直接显示
 命中哪条路由、发给谁、今天谁值班。
 
+#### 值班 @ 到人（不然只是正文里写了个名字）
+
+飞书 @ 人需要 `open_id`，而值班表里存的是名字。所以有了 `contact_bindings`：
+
+```
+PUT /alert/api/contacts {name:'大明', channel:'feishu', external_id:'ou_xxxxxxxx'}
+GET /alert/api/contacts/lookup?name=大明   -> {bound:true, external_id:'ou_...'}
+```
+
+推送时按 `(值班人, 通道类型)` 查绑定，命中就在正文前注入飞书 @ 标签：
+
+```
+<at user_id="all">所有人</at> <at user_id="ou_xxxxxxxx">大明</at> 🔴 **P0 告警**｜pg / prod
+```
+
+三条规则：
+
+- **只有 `kind=feishu` 注入 `<at>`**：webhook/企微/钉钉是另一种语法，混进去就是明文乱码。
+- **查不到绑定就不 @**，只发纯文本——宁可没叫醒，也不要 @ 错人。
+- **P0 仍然 @所有人**，单人 @ 是额外的，不是替代。
+
 #### 通道健康度（谁在裸奔）
 
 `GET /alert/api/channels/health?hours=24`，按通道给出 `sent / failed / skipped / success_rate / last_error`。

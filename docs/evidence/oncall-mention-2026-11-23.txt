@@ -1,0 +1,27 @@
+=== 值班 @ 到人 验收 2026-11-23 ===
+
+① 数据模型（迁移 015）：contact_bindings
+   按 (name, channel) 唯一：同一个人在飞书是 open_id、在企微是 userid
+   external_id 原样存通道侧 ID，平台不解析
+
+② 实测：绑定查询
+   大明 -> ou_daming_test（bound=true）
+   查无此人 -> external_id='' bound=false（不猜）
+
+③ 实测：告警推送带 @
+   P0 告警 -> feishu-sink（kind=feishu，指向本地 sink）
+   payload: msg_type=text
+   text 前段: <at user_id="all">所有人</at> <at user_id="ou_daming_test">大明</at> 🔴 **P0 告警**｜pg / prod …
+
+④ 实测：值班变更推送带 @
+   PUT assign 02-10 大明 -> notified default(False) ops-webhook(True) feishu-sink(True)
+   ops-webhook（通用 webhook）: 纯文本，无 at 标签（正确：非飞书不认该语法）
+   feishu-sink: msg_type=text，前缀 <at user_id="ou_daming_test">大明</at>
+
+⑤ 规则
+   - 只有 kind=feishu 才注入 <at>；webhook/log 保持纯文本
+   - 查不到绑定就只发纯文本：宁可没 @ 到，也不 @ 错人
+   - P0 仍带 @所有人（原有行为，不因单人 @ 而取消）
+
+⑥ 单测 52/52（新增 4 条：at 语法、未绑定不 @、命中绑定、空成员）
+⑦ RBAC：functions 338–341（查询/保存/删除/单人查），角色 2 只读 338+341，角色 3/4 全量

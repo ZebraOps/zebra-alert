@@ -666,3 +666,47 @@ def silence_bulk(ids: list[int], until: datetime, actor: str, reason: str = "") 
                   {"until": until.isoformat(), "reason": reason, "batch": True})
     missing = [i for i in ids if i not in set(updated)]
     return {"updated": updated, "missing": missing}
+
+
+# ---- 联系人绑定（值班人 → 通道外部 ID） ----
+def list_contacts() -> list[dict]:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """SELECT id, name, channel, external_id, note, enabled, updated_at
+                 FROM contact_bindings ORDER BY name, channel"""
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def upsert_contact(name: str, channel: str, external_id: str, note: str = "",
+                   enabled: bool = True) -> dict:
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """INSERT INTO contact_bindings (name, channel, external_id, note, enabled, updated_at)
+               VALUES (%s,%s,%s,%s,%s,now())
+               ON CONFLICT (name, channel) DO UPDATE SET
+                 external_id=EXCLUDED.external_id, note=EXCLUDED.note,
+                 enabled=EXCLUDED.enabled, updated_at=now()
+               RETURNING id, name, channel, external_id, note, enabled, updated_at""",
+            (name, channel, external_id, note, enabled),
+        )
+        return cur.fetchone()
+
+
+def delete_contact(name: str, channel: str) -> bool:
+    with conn() as c, c.cursor() as cur:
+        cur.execute("DELETE FROM contact_bindings WHERE name=%s AND channel=%s", (name, channel))
+        return cur.rowcount > 0
+
+
+def contact_lookup(name: str, channel: str) -> str:
+    """查一个人在某通道的 external_id；查不到返回空串（不猜）。"""
+    if not name:
+        return ""
+    with conn() as c, c.cursor() as cur:
+        cur.execute(
+            "SELECT external_id FROM contact_bindings WHERE name=%s AND channel=%s AND enabled LIMIT 1",
+            (name, channel),
+        )
+        row = cur.fetchone()
+        return str(row[0]) if row else ""
