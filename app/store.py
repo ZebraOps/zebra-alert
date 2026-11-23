@@ -39,12 +39,18 @@ def add_event(alert_id: int, kind: str, actor: str = "", payload: dict | None = 
         )
 
 
-def record_notification(alert_id: int, channel: str, target: str, status: str, error: str = "", payload: dict | None = None) -> None:
+def record_notification(alert_id: int | None, channel: str, target: str, status: str,
+                        error: str = "", payload: dict | None = None, kind: str = "alert") -> None:
+    """落一条推送记录。alert_id 为 None 表示这不是告警推送（值班变更/摘要/自检）。
+
+    这张表同时承担两件事：告警的可追溯性，和「这个通道到底还活着吗」。
+    所以值班变更这类非告警推送也必须进来，否则通道健康度只统计到一半。
+    """
     with conn() as c, c.cursor() as cur:
         cur.execute(
-            """INSERT INTO alert_notifications (alert_id, channel, target, status, error, payload)
-               VALUES (%s, %s, %s, %s, %s, %s)""",
-            (alert_id, channel, target, status, error[:500], Json(payload or {})),
+            """INSERT INTO alert_notifications (alert_id, channel, target, status, error, payload, kind)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+            (alert_id, channel, target, status, error[:500], Json(payload or {}), kind),
         )
 
 
@@ -562,3 +568,60 @@ def delete_overrides_between(rotation_name: str, start_at, end_at) -> int:
             (rotation_name, end_at, start_at),
         )
         return cur.rowcount
+
+
+def channel_health(hours: int = 24) -> list[dict]:
+    """每个通道的推送健康度（默认近 24 小时）。
+
+    只统计 sent / failed；skipped（静默、抖动抑制、冷却）不算失败——
+    那是策略生效，不是通道坏了。这一点必须分开，否则「降噪做得好」会被看成「通道不健康」。
+    """
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """SELECT channel,
+                      count(*)                                          AS total,
+                      count(*) FILTER (WHERE status = 'sent')           AS sent,
+                      count(*) FILTER (WHERE status = 'failed')         AS failed,
+                      count(*) FILTER (WHERE status = 'skipped')        AS skipped,
+                      max(created_at)                                   AS last_at,
+                      max(created_at) FILTER (WHERE status = 'failed')  AS last_failed_at,
+                      (array_agg(error ORDER BY created_at DESC)
+                         FILTER (WHERE status = 'failed' AND error <> ''))[1] AS last_error
+                 FROM alert_notifications
+                WHERE created_at > now() - (%s || ' hours')::interval
+                GROUP BY channel
+                ORDER BY failed DESC, total DESC""",
+            (hours,),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    for r in rows:
+        attempted = (r["sent"] or 0) + (r["failed"] or 0)
+        r["success_rate"] = round((r["sent"] or 0) / attempted, 3) if attempted else None
+        r["attempted"] = attempted
+    return rows
+
+
+def metrics_series(hours: int = 24) -> list[dict]:
+    """按小时分桶的告警趋势：新触发 / 已恢复。
+
+    首页那张「最近到底忙不忙」的图靠它——只给总数看不出趋势，看不出半夜三点那波。
+    """
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """WITH buckets AS (
+                   SELECT generate_series(
+                            date_trunc('hour', now()) - ((%s - 1) || ' hours')::interval,
+                            date_trunc('hour', now()),
+                            interval '1 hour') AS ts
+               )
+               SELECT to_char(b.ts, 'MM-DD HH24:00')                        AS label,
+                      b.ts                                                    AS ts,
+                      (SELECT count(*) FROM alerts a
+                        WHERE a.starts_at >= b.ts AND a.starts_at < b.ts + interval '1 hour') AS fired,
+                      (SELECT count(*) FROM alerts a
+                        WHERE a.ends_at >= b.ts AND a.ends_at < b.ts + interval '1 hour')     AS resolved
+                 FROM buckets b
+                ORDER BY b.ts""",
+            (hours,),
+        )
+        return [dict(r) for r in cur.fetchall()]

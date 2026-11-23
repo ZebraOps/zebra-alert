@@ -14,6 +14,7 @@
 | 关联 | 最近变更（zebra_cicd）+ **拓扑影响面快照**（agent_api） | 新触发时计算 |
 | 推送 | 分级路由、P0 未确认升级、**每日摘要**（P2 + 抖动） | `/alert/api/digest/send` |
 | 值班 | **通道 / 路由 / 值班表**（日·周·月周期、日历改班、临时换班、改班通知、冲突拒绝） | `/alert/api/channels`、`/routes`、`/oncall` |
+| 度量 | 质量度量（MTTA/MTTR/抑制率/抖动率）+ **按小时趋势** + **通道健康度** | `/alert/api/metrics`、`/metrics/series`、`/channels/health` |
 | 决策 | **处置预案绑定**（匹配 + 冷却，只点火不执行） | `/alert/api/playbooks` |
 | 数据 | 告警 / 事件 / 推送记录 / 探测 / 预案 / 映射 / 影响面快照 | PG `zebra_alert` |
 
@@ -284,6 +285,21 @@ POST /alert/api/oncall/overrides（与已有换班重叠）
 
 页面：`通知路由`（`/notification`）三个页签；路由页签带「试：P0+pg」「试：P2+api」直接显示
 命中哪条路由、发给谁、今天谁值班。
+
+#### 通道健康度（谁在裸奔）
+
+`GET /alert/api/channels/health?hours=24`，按通道给出 `sent / failed / skipped / success_rate / last_error`。
+
+口径必须写清楚，否则会误判：
+
+- **`success_rate` 只算 sent / failed**。`skipped` 是静默、冷却、抖动抑制——那是策略生效，
+  不是通道坏了。把 skipped 算进分母，「降噪做得好」会显示成「通道不健康」。
+- 全是 skipped 的通道 `success_rate = null`（页面显示「无投递」），不显示成 0%。
+- 值班变更推送也落这张表（`alert_id` 为空、`kind='shift'`）——只统计告警推送的话，
+  值班那条链路挂了永远看不见。
+
+实测（本机）：`default 0/1 失败（no webhook configured）`、`ops-webhook 6/6 100%`、
+`feishu / route 全是 skipped → 无投递`。
 
 ## 六点七、字段映射模板（新接一个源 ≤ 30 分钟）
 

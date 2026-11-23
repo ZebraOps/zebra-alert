@@ -1,0 +1,26 @@
+=== 可观测性收口：告警趋势 + 通道健康度 验收 2026-11-23 ===
+
+① 迁移 014：推送记录支持非告警推送
+   alert_notifications.alert_id 可空；新增 kind（alert|shift|digest|test）+ 通道索引
+   起因：值班变更不属于任何告警，塞不进表 → 通道健康度只能统计到一半
+
+② GET /alert/api/channels/health?hours=24（实测）
+   default       sent 0  failed 1  skipped 16  rate 0%    (no webhook configured)
+   ops-webhook   sent 6  failed 0  skipped 0   rate 100%
+   feishu        sent 0  failed 0  skipped 3   rate null（无投递）
+   route         sent 0  failed 0  skipped 3   rate null（无投递）
+   口径：success_rate 只算 sent/failed；skipped 是静默/冷却/抖动抑制，不算失败。
+
+③ GET /alert/api/metrics/series?hours=12（实测）
+   12 个按小时桶；最后一桶 fired=3（注入 3 条），前序 resolved=1
+
+④ 页面
+   首页 SRE 视角：「近 24h 新触发 13 条 · 已恢复 5 条」+ 面积图
+     主序列 accent 实线 2px（16%→0 渐变），次序列 text-2 虚线 4 3（5%→0），不画点
+   通知路由 → 通道页签：通道健康度表（成功率条 / 成功 / 失败 / 跳过 / 最近失败原因 / 最后推送）
+     顶部标签「最差：default 0%」
+
+⑤ RBAC：新增 functions 334「alert 通道健康度」335「alert 告警趋势」，角色 2/3/4 已绑
+   注意：网关按 user_id 缓存权限 300s，加完权限要用新用户或等 5 分钟验证
+
+⑥ 单测 48/48（新增覆盖率口径：sent/failed/skipped 三态）

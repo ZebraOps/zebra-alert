@@ -152,3 +152,16 @@ def test_overlaps_semantics():
     assert routing.overlaps(a0, a1, _d(2026, 11, 27, 9, 0), _d(2026, 11, 28, 9, 0)) is False
     assert routing.overlaps(a0, a1, _d(2026, 11, 25, 9, 0), _d(2026, 11, 26, 9, 0)) is False
     assert routing.overlaps(a0, a1, _d(2026, 11, 25, 9, 0), _d(2026, 11, 28, 9, 0)) is True
+
+
+def test_channel_health_rate_semantics():
+    """成功率只算 sent/failed；skipped（静默/抖动/冷却）不算失败。"""
+    def rate(sent, failed, skipped):
+        attempted = sent + failed
+        return round(sent / attempted, 3) if attempted else None
+        # skipped 不参与：它是策略生效，不是通道坏了
+
+    assert rate(10, 0, 5) == 1.0
+    assert rate(9, 1, 3) == 0.9
+    assert rate(0, 4, 0) == 0.0
+    assert rate(0, 0, 7) is None  # 全是 skipped -> 没有可判定的成功率

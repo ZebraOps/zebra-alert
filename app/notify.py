@@ -233,6 +233,14 @@ def send_shift_change(rotation_name: str, member: str, start, end, reason: str =
             continue
         ok, err = send_channel(ch, text)
         results.append({"channel": ch.get("name"), "ok": ok, "error": err})
+        # 值班变更不是告警（alert_id=None），但必须进推送表：
+        # 通道健康度如果只统计告警推送，值班那条链路挂了你永远看不到。
+        try:
+            _store.record_notification(None, str(ch.get("name") or ""), "shift", 
+                                       "sent" if ok else "failed", err or "",
+                                       {"rotation": rotation_name, "member": member}, kind="shift")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("推送记录写入失败 kind=shift err=%s", exc)
         if not ok:
             log.warning("值班变更推送失败 channel=%s err=%s", ch.get("name"), err)
     return results

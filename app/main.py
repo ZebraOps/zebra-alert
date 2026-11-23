@@ -500,6 +500,30 @@ def del_channel(name: str) -> dict:
     return {"ok": True, "name": name}
 
 
+@app.get("/alert/api/channels/health")
+def channels_health(hours: int = Query(default=24, ge=1, le=720)) -> dict:
+    """每个通道的推送成功率（默认 24h）。
+
+    口径：只算 sent / failed。skipped 是静默、抖动抑制、冷却——那是策略生效，
+    把它算成失败会让「降噪做得好」看起来像「通道坏了」。
+    """
+    items = store.channel_health(hours)
+    return {"hours": hours, "items": items,
+            "summary": {
+                "channels": len(items),
+                "attempted": sum(i["attempted"] or 0 for i in items),
+                "failed": sum(i["failed"] or 0 for i in items),
+                "worst": min((i for i in items if i.get("success_rate") is not None),
+                             key=lambda i: i["success_rate"], default=None),
+            }}
+
+
+@app.get("/alert/api/metrics/series")
+def metrics_series(hours: int = Query(default=24, ge=6, le=720)) -> dict:
+    """按小时分桶的告警趋势（新触发 / 已恢复），首页那张图用它。"""
+    return {"hours": hours, "points": store.metrics_series(hours)}
+
+
 @app.get("/alert/api/routes")
 def list_routes() -> dict:
     return {"items": store.list_routes()}
