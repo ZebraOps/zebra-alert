@@ -8,3 +8,5 @@
 2026-11-23 01:05:49,741 INFO httpx HTTP Request: POST http://127.0.0.1:4131/hook "HTTP/1.0 200 OK"
 2026-11-23 01:10:15,529 INFO httpx HTTP Request: POST http://127.0.0.1:4121/rbac/login/access-token "HTTP/1.1 200 OK"
 2026-11-23 01:10:16,745 INFO httpx HTTP Request: GET http://127.0.0.1:4125/api/topology "HTTP/1.1 200 OK"
+2026-11-23 01:11:20,858 WARNING zebraalert.notify 值班变更推送失败 channel=default err=no webhook configured
+2026-11-23 01:11:20,969 INFO httpx HTTP Request: POST http://127.0.0.1:4131/hook "HTTP/1.0 200 OK"
