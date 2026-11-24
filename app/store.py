@@ -257,6 +257,52 @@ def add_silence(matchers: list[dict], ends_at: datetime, reason: str, actor: str
 
 
 # ---- 维护：数据生命周期（TTL）----
+def stale_resolve(hours: int = 24, source: str | None = None, force: bool = False,
+                  dry: bool = True) -> dict:
+    """把长时间没有任何动静的 firing 告警判为过期（维护任务用）。
+
+    为什么默认不关：自动关掉一条还没解决的真实告警，比留着几条测试数据危险得多。
+    所以要么指定 source，要么 force=1，二选一才动手。
+
+    「没有动静」= updated_at 早于 hours 之前。仍在重复上报的告警 updated_at 会刷新，
+    不会被误判。
+    """
+    hours = max(1, min(int(hours), 24 * 90))
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        where = ["status = 'firing'", "COALESCE(last_seen_at, updated_at) < now() - (%s || ' hours')::interval"]
+        args: list = [hours]
+        if source:
+            where.append("source_id IN (SELECT id FROM alert_source WHERE name = %s)")
+            args.append(source)
+        sql = f"SELECT id, dedupe_key, source_id, entity_id, severity FROM alerts WHERE {' AND '.join(where)}"
+        cur.execute(sql, args)
+        rows = [dict(r) for r in cur.fetchall()]
+        if dry or not rows:
+            return {"dry": dry, "matched": len(rows), "resolved": 0,
+                    "ids": [r["id"] for r in rows[:20]], "hours": hours,
+                    "guard": "source" if source else ("force" if force else "none")}
+        if not source and not force:
+            return {"dry": False, "matched": len(rows), "resolved": 0, "ids": [],
+                    "hours": hours, "guard": "none",
+                    "error": "拒绝执行：需要指定 source 或 force=1（避免误关真实告警）"}
+        ids = [r["id"] for r in rows]
+        cur.execute(
+            """UPDATE alerts SET status='resolved', ends_at=now(), updated_at=now()
+               WHERE id = ANY(%s)""", (ids,))
+        resolved = cur.rowcount
+        for r in rows:
+            cur.execute(
+                """INSERT INTO alert_events (alert_id, kind, actor, payload)
+                   VALUES (%s, 'auto_expired', 'maintenance', %s::jsonb)""",
+                (r["id"], Json(
+                    {"reason": "stale_silent", "hours": hours,
+                     "source_filter": source or "", "force": bool(force)})),
+            )
+    return {"dry": False, "matched": len(rows), "resolved": resolved,
+            "ids": ids[:20], "hours": hours,
+            "guard": "source" if source else "force"}
+
+
 def prune(days: int = 30) -> dict:
     """清理过期数据。保留未恢复告警与 24h 内的所有记录。
 

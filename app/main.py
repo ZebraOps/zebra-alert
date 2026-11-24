@@ -269,6 +269,15 @@ def prune(days: int = Query(default=30, ge=1, le=3650)) -> dict:
     return store.prune(days)
 
 
+@app.post("/alert/api/maintenance/stale")
+def stale(hours: int = Query(default=24, ge=1, le=2160),
+          source: str | None = Query(default=None),
+          force: bool = Query(default=False),
+          dry: bool = Query(default=True)) -> dict:
+    """陈旧 firing 告警清理。默认 dry=1 只报数量，动手需要 source 或 force=1。"""
+    return store.stale_resolve(hours=hours, source=source, force=force, dry=dry)
+
+
 # ---------------- 处置编排（playbook） ----------------
 class PlaybookBody(BaseModel):
     name: str = Field(min_length=1, max_length=120)
