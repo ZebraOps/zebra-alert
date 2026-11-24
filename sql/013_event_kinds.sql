@@ -10,4 +10,5 @@ ALTER TABLE alert_events DROP CONSTRAINT IF EXISTS alert_events_kind_check;
 ALTER TABLE alert_events
   ADD CONSTRAINT alert_events_kind_check
   CHECK (kind IN ('ingested', 'repeated', 'resolved', 'reopened', 'resolved_repeat',
-                  'acked', 'silenced', 'notified', 'escalated'));
+                  'acked', 'silenced', 'notified', 'escalated',
+                  'auto_expired'));   -- 018 起由维护任务写入；这里也列上，否则重放时旧约束会先炸

@@ -182,10 +182,14 @@ def normalize_generic(payload: dict) -> list[dict]:
                 "entity_id": str(item.get("entity_id") or entity_id),
                 "source_ref": item.get("source_ref") or {},
                 "name": name,
-                "severity": map_severity(item.get("severity")),
+                # 级别可能写在顶层，也可能塞在 labels/annotations 里（Prometheus 风格）。
+                # 只看顶层会让「labels: {severity: critical}」这类真实 payload 全落到 P2——
+                # 这是接真实流量时才暴露的坑。
+                "severity": map_severity(item.get("severity") or labels.get("severity")
+                                         or annotations.get("severity")),
                 "service": service,
                 "environment": environment,
-                "summary": str(item.get("summary") or name),
+                "summary": str(item.get("summary") or annotations.get("summary") or name),
                 "description": str(item.get("description") or ""),
                 "labels": labels,
                 "annotations": annotations,

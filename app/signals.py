@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from . import correlate, notify, playbooks, silence, store, suppress, topology
+from . import correlate, incident, notify, playbooks, silence, store, suppress, topology
 
 log = logging.getLogger("zebraalert.signals")
 
@@ -28,6 +28,19 @@ def process_alerts(source_name: str, source_kind: str, alerts: list[dict[str, An
 
     for a in alerts:
         row, action = store.upsert_alert(source_id, a)
+
+        # 「恢复」但没有对应告警：忽略（见 store.upsert_alert 里的说明）
+        if action == "resolved_unknown":
+            results.append({"id": None, "name": a.get("name"), "action": "ignored",
+                            "note": "恢复事件没有对应的触发记录"})
+            continue
+
+        # 事件聚合：把这条告警挂到「一次故障」上（repeat 也算一次 activity）
+        if row["status"] == "firing" and action in ("ingested", "reopened", "repeated"):
+            try:
+                row["incident_id"] = incident.attach(row)
+            except Exception as exc:  # noqa: BLE001 —— 聚合失败不能挡住告警本身
+                log.warning("事件聚合失败 alert=%s: %s", row.get("id"), exc)
 
         # 拓扑关联：算一次「影响面」并存快照（仅新触发；重复/恢复不重复计算）
         if action == "ingested" and row["status"] == "firing" and (row.get("service") or ""):
@@ -70,6 +83,10 @@ def process_alerts(source_name: str, source_kind: str, alerts: list[dict[str, An
             else:
                 store.record_notification(int(row["id"]), "route", row["severity"], "skipped", why, {})
         elif action == "resolved":
+            try:
+                incident.detach_on_resolve(row)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("事件关闭失败 alert=%s: %s", row.get("id"), exc)
             ok, why = notify.should_notify(row, "resolved")
             if ok:
                 push = notify.deliver(row, "resolved")

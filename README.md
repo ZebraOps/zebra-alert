@@ -571,6 +571,33 @@ route:
   repeat_interval: 4h
 ```
 
+## 七点五、事件聚合（L4）
+
+一次数据库故障会带出 20 条告警（复制延迟、连接数、慢查询、上游 5xx）。值班的人要自己
+在脑子里把这 20 条拼成一件事，这是最耗时的部分。事件层让「现在有几件事」一眼可见。
+
+```
+GET  /alert/api/incidents?status=open    # 进行中事件（含成员告警）
+POST /alert/api/incidents/{id}/close     # 人工关闭（成员告警不受影响）
+POST /alert/api/incidents/backfill       # 把还在 firing 的老告警补进事件
+```
+
+规则写死，不做可配置 DSL：
+
+- **聚合键 = `service|environment`**。没服务名的告警**不聚合**——聚成一坨「其他」反而把问题藏起来。
+- **30 分钟窗口**：同键新告警归入最近还开着的事件；超窗口开新事件。
+- **事件级别取成员最坏**；成员全恢复 → 事件自动关闭（`closed_by=auto`）。
+- **只追加，不移动**：一条告警归属哪个事件，事后不该被改写。
+
+## 七点六、真实 Alertmanager 联调
+
+`scripts/am_smoke.py` 让真的 Alertmanager（不是手搓 payload）跑完整生命周期：
+firing → repeat → resolved。前置是一个 AM 容器，receiver 指向
+`/alert/api/ingest/alertmanager` 且 `send_resolved: true`。
+
+它证明的是三件手搓 payload 证明不了的事：字段映射、repeat 计为 `repeated` 而不是新告警、
+resolved 关掉原行而不是新建一条「出生即恢复」的记录。
+
 ## 八、已知限制（诚实清单）
 
 2026-11-24 复核：这份清单只写**现在还成立**的。已经做掉的（值班表 / 工作日节假日 / @ 到人 /
@@ -585,7 +612,8 @@ route:
 6. **在 `zebra_cicd` 上是裸 SQL 只读查询**：没走 CICD API，表结构变更要同步改 `correlate.py`。
 7. **探测执行器只有 http/tcp/promql**：没有 SNMP/JMX/SQL 断言/Kafka lag 直查。
 8. **事件簇聚合（L4）没做**：父压子有，「一次故障合并成一个事件」没有。
-9. **过期审批无人清理**：`job_approvals` 里已经堆了 114 条 expired（3 天内），没有 TTL 回收。
+9. **事件只按 `service|environment` 聚合**：命名不规范时同一故障会拆成多个事件；不按拓扑聚合是有意的（拓扑会变，事件要稳定）。
+10. **过期审批无人清理**：`job_approvals` 里已经堆了 114 条 expired（3 天内），没有 TTL 回收。
 
 ## 九、与其它项目的关系
 

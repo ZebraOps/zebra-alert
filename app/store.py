@@ -64,6 +64,13 @@ def upsert_alert(source_id: int, a: dict) -> tuple[dict, str]:
         )
         row = cur.fetchone()
 
+        if row is None and a["status"] == "resolved":
+            # 「恢复」但这条从来没触发过：不建一条出生即恢复的告警。
+            # 真实场景是标签漂移（instance 变了）后 AM 推来一条 resolved，
+            # 库里没有对应行；建它只会让「短命告警占比」这类度量失真。
+            return {"id": None, "status": "resolved", "name": a["name"],
+                    "severity": a["severity"]}, "resolved_unknown"
+
         if row is None:
             cur.execute(
                 """INSERT INTO alerts

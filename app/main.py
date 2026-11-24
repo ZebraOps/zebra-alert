@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import db, escalate, mapping, notify, normalize, playbooks, probe, routing, signals, store
+from . import db, escalate, incident, mapping, normalize, notify, playbooks, probe, routing, signals, store
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -78,6 +78,27 @@ def ingest(kind: str, payload: dict[str, Any], source: str | None = Query(defaul
     - generic：自建脚本/人工注入，可显式指定 signal_kind 与 entity
     """
     return _ingest(kind, payload, source)
+
+
+# ---------------- 事件聚合（L4） ----------------
+@app.get("/alert/api/incidents")
+def list_incidents(status: str = Query(default="open"), limit: int = Query(default=50, ge=1, le=200)) -> dict:
+    items = incident.list_incidents(status, limit)
+    return {"items": items, "count": len(items), "status": status}
+
+
+@app.post("/alert/api/incidents/{incident_id}/close")
+def close_incident(incident_id: int, x_user_name: str | None = Header(default=None)) -> dict:
+    row = incident.close(incident_id, x_user_name or "manual")
+    if not row:
+        raise HTTPException(status_code=409, detail="事件不存在或已关闭")
+    return row
+
+
+@app.post("/alert/api/incidents/backfill")
+def backfill_incidents(limit: int = Query(default=500, ge=1, le=5000)) -> dict:
+    """把还在 firing 的老告警补进事件（上线时跑一次）。"""
+    return incident.backfill(limit)
 
 
 # ---------------- 主动探测（配置驱动） ----------------

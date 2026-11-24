@@ -1,0 +1,47 @@
+=== 清理 + 自动化 · 真实流量 · 事件聚合 验收 2026-11-24 ===
+
+── 一、清理与自动化 ──
+1. 审批 TTL：store.prune_approvals(days)，内建任务 approvals.prune，AUTOINIT 自动补建三条 TTL 任务
+   告警历史 30d（03:00）／执行记录 30d（03:30）／审批记录 90d（04:00）
+   审批留 90 天：它是「谁批了哪次生产变更」的审计材料，比执行记录值钱
+   实测：手动跑一次 → success；存量 118 条 expired 经一次性清理剩 10 条（最近 6 小时内）
+   注意：只删 approved/rejected/expired，pending/escalated 不动（还在等人）
+
+2. 陈旧告警清理：POST /alert/api/maintenance/stale?hours&source&force&dry
+   dry 实测 matched=36（last_seen_at > 24h 没动静）
+   guard 实测：不带 source/force → resolved=0 + error 拒绝执行
+   按来源执行：generic 33、alertmanager 2、sample-cloud-monitor 1 → 共 36 条 resolved，事件 kind=auto_expired
+
+3. 演示栈进自检：daily-check 新增一行
+   实测之前：13 个容器停在 9 小时前 → ⏭ 未启动（不报红，因为「没起」不是故障）
+   拉起后：12/13 运行 + 一次性任务已结束（demo-seed）→ ✅
+   只把「非 0 退出 / unhealthy / 部分运行」判为 ❌（那才是真故障）
+
+4. runner.py 去重：_internal_* / INTERNAL_TASKS / _step_http 各有一份完全相同的重复定义，删掉前一份
+
+── 二、真实 Alertmanager 联调 ──
+环境：prom/alertmanager:v0.27.0，receiver → /alert/api/ingest/alertmanager，send_resolved=true
+脚本：ZebraAlert/scripts/am_smoke.py（可重复跑）
+   实测输出：
+     [1/3] firing  → id=68 severity=P1 service=storage entity=host/smoke-node signal=metric_alert
+     [2/3] repeat  → repeat_count 1 → 2（没有新建告警）
+     [3/3] resolved→ status=resolved，行数仍为 1（没有新建「出生即恢复」的记录）
+
+联调暴露并修掉的两个真问题：
+   a) 真实「恢复」事件若匹配不到已有告警，会 INSERT 一条 status=resolved 的新告警
+      → 改成返回 action=resolved_unknown 并忽略（不建行），否则「短命告警占比」失真
+   b) normalize_generic 只读顶层 severity，Prometheus 风格 labels.severity 被丢掉 → 全部落 P2
+      → 改为 顶层 → labels → annotations 依次回退；summary 同理
+
+── 三、事件聚合（L4） ──
+模型（迁移 019）：alert_incidents + alerts.incident_id + v_open_incidents
+规则：聚合键 service|environment；30 分钟窗口；级别取最坏；成员全恢复自动关闭
+   * 没有服务名的告警不聚合（聚成「其他」反而把问题藏起来）
+   * 事件只追加不移动：一条告警归属哪个事件，事后不该被改写
+实测：
+   backfill：18 条 firing → 归入 2 个事件（pg 4 条、zebrajob 14 条）
+   新告警 PgConnSaturation → pg 事件 4→5 条
+   该告警 resolved → 未恢复 5→4
+   页面 https://127.0.0.1:4120/alerts「进行中事件」卡片显示 2 个事件、成员名、最近活动
+接口：GET /alert/api/incidents?status=、POST /alert/api/incidents/{id}/close、POST /alert/api/incidents/backfill
+单测 60/60（新增 incident 3 条 + normalize 1 条）

@@ -6,6 +6,8 @@
 -- 处理原则：**默认不关**。只有显式指定来源或 force=1 才会动，
 -- 因为「自动关掉一条还没解决的真实告警」比「多留几条测试数据」危险得多。
 
+-- 注意：AUTOINIT 每次启动按文件名顺序重放全部迁移，
+-- 所以 013 的约束也必须包含 auto_expired，否则重放到 013 时就先报 CheckViolation。
 ALTER TABLE alert_events DROP CONSTRAINT IF EXISTS alert_events_kind_check;
 ALTER TABLE alert_events ADD CONSTRAINT alert_events_kind_check
   CHECK (kind = ANY (ARRAY[

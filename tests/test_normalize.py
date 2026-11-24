@@ -182,3 +182,15 @@ def test_flapping_suppresses_push():
     # 恢复事件仍然要推（「好了」这个信息有价值，且不会造成刷屏）
     ok2, _ = notify.should_notify(row, "resolved")
     assert ok2 is True
+
+
+def test_generic_reads_severity_from_labels():
+    """真实 payload 常把 severity 放在 labels 里（Prometheus 风格）。"""
+    from app.normalize import normalize_generic
+    out = normalize_generic({"alerts": [{
+        "labels": {"alertname": "X", "severity": "critical", "service": "pg"},
+        "annotations": {"summary": "摘要来自 annotations"},
+        "status": "firing",
+    }]})
+    assert out[0]["severity"] == "P0"
+    assert out[0]["summary"] == "摘要来自 annotations"
