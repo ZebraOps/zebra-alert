@@ -4,3 +4,6 @@ __pycache__/
 .env
 logs/*.log
 .pytest_cache/
+
+# 运行时日志不入库（根目录 logs_*.log 与 logs/ 下）
+*.log

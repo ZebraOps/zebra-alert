@@ -6,11 +6,11 @@ English | [中文](./README.md)
 
 **Part of [ZebraOps](https://github.com/ZebraOps/zebraops)** — an AI-native operations platform. *Distinctive Clarity, Masterful Operations.*
 
-## Scope boundary
+## 🚧 Scope boundary
 
 ZebraAlert does not store metrics, logs or traces, does not decide root cause and does not execute remediation. Original payloads stay in their source systems — the alert carries only a `source_ref` link back. Automated response belongs to ZebraAgent (playbooks, approvals, rollback).
 
-## What it does
+## 📋 What it does
 
 | Capability | Implementation |
 |---|---|
@@ -28,7 +28,7 @@ ZebraAlert does not store metrics, logs or traces, does not decide root cause an
 | Playbooks | Match rules with cooldown; ZebraAlert only **triggers** a ZebraJob runbook |
 | Daily digest | P2 and flapping alerts folded into one message |
 
-## Architecture
+## 🧭 Architecture
 
 ```
  Alertmanager / Zabbix / CloudEvents / scripts / probes
@@ -46,9 +46,9 @@ ZebraAlert does not store metrics, logs or traces, does not decide root cause an
                     PostgreSQL  zebra_alert   ^  ZebraJob: tick, escalate, digest
 ```
 
-Migrations are in `sql/` (001–019). The service is stateless; all state lives in `zebra_alert`.
+Schema migrations are managed with **alembic** (`migrations/`, boot runs `alembic upgrade head` with a raw-SQL fallback); the original `sql/` files are kept as the source of truth. The service is stateless; all state lives in `zebra_alert`.
 
-## Quick start
+## 🚀 Quick start
 
 ```bash
 # 1) database (once)
@@ -79,7 +79,7 @@ Point an Alertmanager receiver at `/alert/api/ingest/alertmanager` with `send_re
 
 `scripts/am_smoke.py` drives a real Alertmanager through firing → repeat → resolved: a repeat is `repeated`, not a new alert, and a resolve closes the existing row (`docs/evidence/cleanup-am-incidents-2026-11-24.txt`).
 
-## HTTP API summary
+## 🔌 HTTP API summary
 
 | Endpoint | Notes |
 |---|---|
@@ -102,7 +102,7 @@ Point an Alertmanager receiver at `/alert/api/ingest/alertmanager` with `send_re
 | `GET /playbook-runs` | trigger records |
 | `GET /incidents`; `POST /incidents/{id}/close`, `/incidents/backfill` | incidents, manual close, backfill |
 
-## Design decisions
+## 🧠 Design decisions
 
 1. **First match wins, no stacking.** Three channels means three groups each re-decide whether to act; broadcast by listing several channels on one route.
 2. **Skipped is not failed.** Silence, cooldown and flapping are policy working. Channel health divides by `sent + failed`, and an all-skipped channel reports `null`, not 0 % — otherwise good noise reduction looks like a broken channel.
@@ -117,7 +117,7 @@ Point an Alertmanager receiver at `/alert/api/ingest/alertmanager` with `send_re
 11. **Bulk actions cap at 200.** "Select all, ack" on 3,000 rows switches the alert system off; that calls for better grouping rules.
 12. **Playbooks fire on `ingested`/`reopened` with a cooldown.** An incident re-sends every 30 s; without both guards the runbook becomes the storm.
 
-## Known limitations
+## 📌 Known limitations
 
 1. **Holidays are maintained by hand.** No holiday-feed sync; about 20 days a year are entered manually, and a missed national holiday becomes an ordinary working day with a normal rotation.
 2. **@-mentions need a manually entered `open_id`.** No Feishu directory sync (needs contact permissions). And **a stale binding fails silently**: after an `open_id` changes, pushes fall back to plain text while channel health still reports success.
@@ -129,6 +129,6 @@ Point an Alertmanager receiver at `/alert/api/ingest/alertmanager` with `send_re
 8. **Incidents aggregate on `service|environment` only.** One failure split across naming variants becomes several incidents. Grouping by topology is deliberately not used: topology changes, incidents should be stable.
 9. **Expired approvals have no TTL here.** `job_approvals` belongs to ZebraJob, so reaping has to be implemented there.
 
-## License
+## 📄 License
 
 Apache-2.0. See [LICENSE](./LICENSE) and [NOTICE](./NOTICE).

@@ -6,7 +6,7 @@
 
 **边界**：ZebraAlert 不判断根因、不执行处置。它只做三件事——把不同来源的告警归一化、把告警挂到最近变更上、按严重度推给该收到的人。要自动处置，走 ZebraAgent 的预案与审批闭环。
 
-## 现状速览（2026-11-23）
+## 📊 模块概览
 
 | 模块 | 内容 | 入口 |
 |---|---|---|
@@ -26,7 +26,7 @@
 
 ---
 
-## 一、它解决什么
+## ❓ 它解决什么
 
 | 能力 | 做法 |
 |---|---|
@@ -36,7 +36,7 @@
 | **S2 多源接入** | CloudEvents 1.0 通用入口（云事件总线）、`signal_kind` + `entity` 统一模型、中间件事件与日志异常识别 |
 | **S2.5 主动探测** | http / tcp / promql 三类执行器，配置驱动、连败/连胜状态机、执行记录可查 |
 
-## 二、数据模型（`sql/001_init.sql`）
+## 🗄️ 数据模型
 
 | 表 | 用途 |
 |---|---|
@@ -49,7 +49,7 @@
 
 **为什么不去重靠内存**：上游会把同一条告警每 30 秒重发一次。去重键必须落库，服务重启后仍然生效。
 
-## 三、API
+## 🔌 API
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -74,7 +74,7 @@
 
 **入站鉴权**：配置了 `ZEBRA_ALERT_INGEST_TOKEN` 后，所有 ingest 请求必须带 `X-Alert-Token` 头。不配就是不校验（只允许本地开发）。
 
-## 四、配置
+## ⚙️ 配置
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
@@ -89,7 +89,7 @@
 | `ZEBRA_ALERT_AUTOINIT` | 0 | 启动时自动建表 |
 | `ZEBRA_ALERT_INTERNAL_SCHED` | 1 | 内置线程调度（探测/升级）。接 ZebraJob 后置 **0**，改由 `POST /alert/api/probes/tick` 与 `/escalate/run` 驱动 |
 
-## 五、跑起来
+## 🚀 跑起来
 
 ```bash
 # 1) 建库（一次性）
@@ -111,7 +111,7 @@ python scripts/acceptance.py http://127.0.0.1:4127
 python -m pytest tests -q
 ```
 
-## 六点五、RBAC 权限点（已登记）
+## 🔐 RBAC 权限点（已登记）
 
 `zebra_rbac.functions` 里已注册 5 个权限点，可在「权限管理 → 功能管理」里分配：
 
@@ -126,7 +126,7 @@ python -m pytest tests -q
 已授权：`基础设施只读`(2) 三个查询点；`基础设施运维`(3) / `基础设施高危`(4) 全部五个。
 分组：`告警中心`(49, 查询类) 与 `alert:actions`(50, 变更类) —— 读写分开，便于只读角色复用。
 
-## 六点二、告警 → 处置编排（playbook）
+## 📜 告警 → 处置编排（playbook）
 
 把「哪条告警该跑哪个预案」绑起来。ZebraAlert 只负责**点火**，执行/审批/验证/回滚全在 ZebraJob。
 
@@ -159,7 +159,7 @@ P0 告警入库 → playbook 匹配 → ZebraJob 启动编排
 
 实测证据：`docs/evidence/playbook-2026-11-21.txt`。
 
-## 六点八、多通道推送 + 路由 + 值班表
+## 📡 多通道推送 + 路由 + 值班表
 
 原来只有一个全局飞书 webhook：P0 和 P2 发同一个群，没有值班人，也不能按服务分流。
 现在拆成三层，职责不混：
@@ -345,7 +345,7 @@ GET /alert/api/contacts/lookup?name=大明   -> {bound:true, external_id:'ou_...
 实测（本机）：`default 0/1 失败（no webhook configured）`、`ops-webhook 6/6 100%`、
 `feishu / route 全是 skipped → 无投递`。
 
-## 六点九、批量确认 / 批量静默
+## ✅ 批量确认 / 批量静默
 
 一次故障常常连带几十条从属告警。逐条点「确认」的结果不是效率低，是**没人点**——
 MTTA 长期为 0 就是这件事的直接证据。
@@ -367,7 +367,7 @@ POST /alert/api/alerts/silence-batch?minutes=60&reason=...   {ids:[...], actor}
 接口返回 `missing`（刚才不存在、没改到的 id）而不是整体报错——批量操作里最常见的情况就是
 「列表是 10 秒前刷的」，得让调用方知道哪几条没生效。
 
-## 六点七、字段映射模板（新接一个源 ≤ 30 分钟）
+## 🧩 字段映射模板（新接一个源 ≤ 30 分钟）
 
 接入新来源不该改代码。三步，全程配置：
 
@@ -414,7 +414,7 @@ curl -X POST /alert/api/ingest/map/datadog -d @sample.json
 
 页面：`接入映射`（`/mappings`）——列表 + 抽屉里的 JSON 编辑器 + 真实样本 + 试映射结果表。
 
-## 六点六、告警 ↔ 拓扑关联（影响面）
+## 🕸️ 告警 ↔ 拓扑关联（影响面）
 
 一条 PostgreSQL 告警，值班最想知道的是「谁会被影响」。这层关系来自平台拓扑
 （agent_api `/api/topology`），**ZebraAlert 不存拓扑**，只存「这次算出来的快照」。
@@ -449,7 +449,7 @@ service=api → 5 个受影响
 **匹配不上就不显示**：`service` 对不上任何节点时返回空，并在页面写明「影响面未知时
 不要凭空推断」——猜错方向比不显示更耽误事。
 
-## 六点五、父告警抑制子告警
+## 🧯 父告警抑制子告警
 
 一台宿主机挂了，它下面的 pod、服务、探针会同时炸出几十条。值班要的不是 60 条
 「各自都在报」，而是 1 条「这个节点挂了，连带 59 条」。
@@ -482,7 +482,7 @@ A/B 两个方向都必须支持：真实故障里 pod 先报、节点后报很�
 两台机器同时报 `NodeDown` 会被合并成同一条，`node-2 挂了` 直接覆盖 `node-1 挂了`，
 连带整条抑制关系都是错的（实测复现）。现在指纹带上 `entity_kind:entity_id`。
 
-## 六点四、抖动抑制与每日摘要
+## 🔕 抖动抑制与每日摘要
 
 **抖动（flapping）**：同一条告警在 30 分钟内「恢复 → 再触发」≥3 次，标记 `flapping`。
 
@@ -510,7 +510,7 @@ __P2（趋势/容量类）__
 真正的故障也一起被静音——这是运维里最常见的事故链。抖动治理的目标不是「少推几条」，
 而是「让人还有动力看通知」。
 
-## 六点三、主动探测（拉）
+## 🛰️ 主动探测（拉）
 
 被动接入依赖「别人配了告警」。主动探测是第二条腿：平台自己按间隔去查，适合对外 API 存活、
 端口连通、依赖探活、核心链路黑盒、库里的数据是否在涨。
@@ -539,7 +539,7 @@ curl -X POST localhost:4127/alert/api/probes -H 'Content-Type: application/json'
 
 探测产生的信号 `signal_kind=probe`，与被动接入**共用同一套**去重、静默、变更关联、升级和推送。
 
-## 六、网关接入（ZebraGateway）
+## 🚪 网关接入（ZebraGateway）
 
 网关的路由是**库驱动**的（`zebra_gateway.service_routes` / `whitelist_routes`，30s 自动重载，不用重启）：
 
@@ -554,7 +554,7 @@ INSERT INTO whitelist_routes (created_at, updated_at, method, path, description)
 
 > `target` 用 `host.docker.internal` 是因为网关跑在容器里、ZebraAlert 跑在宿主上。若两者同在容器网络，改成容器名即可。
 
-## 七、Alertmanager 接入示例
+## 📨 Alertmanager 接入示例
 
 ```yaml
 # alertmanager.yml
@@ -573,7 +573,7 @@ route:
   repeat_interval: 4h
 ```
 
-## 七点五、事件聚合（L4）
+## 📦 事件聚合（L4）
 
 一次数据库故障会带出 20 条告警（复制延迟、连接数、慢查询、上游 5xx）。值班的人要自己
 在脑子里把这 20 条拼成一件事，这是最耗时的部分。事件层让「现在有几件事」一眼可见。
@@ -591,7 +591,7 @@ POST /alert/api/incidents/backfill       # 把还在 firing 的老告警补进�
 - **事件级别取成员最坏**；成员全恢复 → 事件自动关闭（`closed_by=auto`）。
 - **只追加，不移动**：一条告警归属哪个事件，事后不该被改写。
 
-## 七点六、真实 Alertmanager 联调
+## 🔬 真实 Alertmanager 联调
 
 `scripts/am_smoke.py` 让真的 Alertmanager（不是手搓 payload）跑完整生命周期：
 firing → repeat → resolved。前置是一个 AM 容器，receiver 指向
@@ -600,9 +600,9 @@ firing → repeat → resolved。前置是一个 AM 容器，receiver 指向
 它证明的是三件手搓 payload 证明不了的事：字段映射、repeat 计为 `repeated` 而不是新告警、
 resolved 关掉原行而不是新建一条「出生即恢复」的记录。
 
-## 八、已知限制（诚实清单）
+## 📌 已知限制（诚实清单）
 
-2026-11-24 复核：这份清单只写**现在还成立**的。已经做掉的（值班表 / 工作日节假日 / @ 到人 /
+这份清单只写**现在还成立**的。已经做掉的（值班表 / 工作日节假日 / @ 到人 /
 通道健康度 / 批量确认静默 / 噪声排名 / 父压子 / 拓扑影响面 / 字段映射）在本文其余章节里。
 
 1. **节假日要人工维护**：没有接放假通知的同步，每年手动录一次（约 20 天）；漏录的国庆会被当成普通工作日正常换人。
@@ -616,7 +616,7 @@ resolved 关掉原行而不是新建一条「出生即恢复」的记录。
 8. **事件只按 `service|environment` 聚合**：命名不规范时同一故障会拆成多个事件；不按拓扑聚合是有意的（拓扑会变，事件要稳定）。
 9. **审批记录不归这里管**：`job_approvals` 在 ZebraJob，回收由它的 TTL 任务负责（90 天）；本服务没有任何写审批表的路径。
 
-## 九、与其它项目的关系
+## 🔗 与其它项目的关系
 
 ```
 Alertmanager / Zabbix / 自建脚本
@@ -632,3 +632,7 @@ Alertmanager / Zabbix / 自建脚本
 ```
 
 ZebraAlert 只输出「有问题的信号 + 它可能和哪次变更有关」；**要不要动手、怎么动手，不在这里决定**。
+
+## 📄 License
+
+[Apache-2.0](./LICENSE)，署名见 [NOTICE](./NOTICE)。
