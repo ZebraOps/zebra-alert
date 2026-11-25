@@ -1,0 +1,17 @@
+[project]
+name = "zebra-alert"
+version = "0.1.0"
+description = "ZebraOps alert intake and response service"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "psycopg2-binary>=2.9",
+    "httpx>=0.28",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
