@@ -1,0 +1,22 @@
+# ZebraAlert CI：单元测试（纯函数，不需要数据库连接）。
+stages:
+  - verify
+
+# 取代码阶段偶发 DNS 超时（本机走代理访问 gitlab.com），重试两次即可自愈
+default:
+  retry: 2
+
+test:
+  stage: verify
+  image: python:3.11-slim
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
+    PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
+  cache:
+    key: pip-$CI_COMMIT_REF_SLUG
+    paths:
+      - .pip-cache/
+  script:
+    - python -V
+    - pip install -q -r requirements.txt
+    - python -m pytest tests -q
