@@ -265,7 +265,7 @@ def add_silence(matchers: list[dict], ends_at: datetime, reason: str, actor: str
 
 # ---- 维护：数据生命周期（TTL）----
 def stale_resolve(hours: int = 24, source: str | None = None, force: bool = False,
-                  dry: bool = True) -> dict:
+                  dry: bool = True, kinds: list[str] | None = None) -> dict:
     """把长时间没有任何动静的 firing 告警判为过期（维护任务用）。
 
     为什么默认不关：自动关掉一条还没解决的真实告警，比留着几条测试数据危险得多。
@@ -273,6 +273,9 @@ def stale_resolve(hours: int = 24, source: str | None = None, force: bool = Fals
 
     「没有动静」= updated_at 早于 hours 之前。仍在重复上报的告警 updated_at 会刷新，
     不会被误判。
+
+    `kinds` 是**安全阀**：定时任务只判死机器产生的告警（job_failure / probe），
+    人工与 webhook 进来的一律不碰——那些可能是「上游不再重发」，不代表问题解决了。
     """
     hours = max(1, min(int(hours), 24 * 90))
     with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
@@ -281,6 +284,9 @@ def stale_resolve(hours: int = 24, source: str | None = None, force: bool = Fals
         if source:
             where.append("source_id IN (SELECT id FROM alert_source WHERE name = %s)")
             args.append(source)
+        if kinds:
+            where.append("signal_kind = ANY(%s)")
+            args.append(list(kinds))
         sql = f"SELECT id, dedupe_key, source_id, entity_id, severity FROM alerts WHERE {' AND '.join(where)}"
         cur.execute(sql, args)
         rows = [dict(r) for r in cur.fetchall()]
@@ -305,9 +311,13 @@ def stale_resolve(hours: int = 24, source: str | None = None, force: bool = Fals
                     {"reason": "stale_silent", "hours": hours,
                      "source_filter": source or "", "force": bool(force)})),
             )
+    # 判死之后事件要跟着收：这些告警可能挂着未关闭的事件，不走 detach 就会留下空事件
+    from . import incident as incident_mod
+
+    inc = incident_mod.reconcile()
     return {"dry": False, "matched": len(rows), "resolved": resolved,
-            "ids": ids[:20], "hours": hours,
-            "guard": "source" if source else "force"}
+            "ids": ids[:20], "hours": hours, "kinds": kinds or [],
+            "guard": "source" if source else "force", "incidents": inc}
 
 
 def prune(days: int = 30) -> dict:
@@ -330,7 +340,12 @@ def prune(days: int = 30) -> dict:
         notes = cur.rowcount
         cur.execute("DELETE FROM probe_runs WHERE started_at < now() - (%s || ' days')::interval", (days,))
         runs = cur.rowcount
-    return {"alerts": alerts, "events": events, "notifications": notes, "probe_runs": runs, "days": days}
+    # TTL 删掉已恢复的告警 = 事件成员被抽走：不对账就会留下 0 成员的僵尸事件
+    from . import incident as incident_mod
+
+    inc = incident_mod.reconcile()
+    return {"alerts": alerts, "events": events, "notifications": notes,
+            "probe_runs": runs, "days": days, "incidents": inc}
 
 
 def noise_top(hours: int = 24, limit: int = 10) -> list[dict]:

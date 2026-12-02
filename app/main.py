@@ -290,13 +290,28 @@ def prune(days: int = Query(default=30, ge=1, le=3650)) -> dict:
     return store.prune(days)
 
 
+@app.post("/alert/api/incidents/reconcile")
+def incidents_reconcile() -> dict:
+    """事件对账：计数按成员重算 + 关闭没有未恢复成员的事件。
+
+    幂等，可随时跑。定时任务每天跑一次；TTL 清理与陈旧判死后也会自动触发，
+    否则「成员被删干净的事件」会永远挂在「进行中事件」里。
+    """
+    return incident.reconcile()
+
+
 @app.post("/alert/api/maintenance/stale")
 def stale(hours: int = Query(default=24, ge=1, le=2160),
           source: str | None = Query(default=None),
           force: bool = Query(default=False),
-          dry: bool = Query(default=True)) -> dict:
-    """陈旧 firing 告警清理。默认 dry=1 只报数量，动手需要 source 或 force=1。"""
-    return store.stale_resolve(hours=hours, source=source, force=force, dry=dry)
+          dry: bool = Query(default=True),
+          kinds: str = Query(default="", description="逗号分隔的 signal_kind，如 job_failure,probe")) -> dict:
+    """陈旧 firing 告警清理。默认 dry=1 只报数量，动手需要 source 或 force=1。
+
+    `kinds` 是给定时任务用的安全阀：只判死机器产生的告警，人工与 webhook 的不碰。
+    """
+    k = [x.strip() for x in kinds.split(",") if x.strip()] or None
+    return store.stale_resolve(hours=hours, source=source, force=force, dry=dry, kinds=k)
 
 
 # ---------------- 处置编排（playbook） ----------------

@@ -37,6 +37,28 @@ def _key(alert: dict) -> str:
     return f"{service}|{env}"
 
 
+def _recount(cur, incident_id: int) -> dict:
+    """按成员的**真实状态**重算计数。
+
+    为什么不用 `open_count = open_count + 1`：这条告警可能已经在事件里
+    （重复上报、backfill、重新触发），增量会让计数一路漂到 16 而实际只有 5 条；
+    而 TTL 删掉已恢复的成员时又没人减。计数只有从成员算才永远对得上。
+    """
+    cur.execute(
+        """SELECT count(*) AS total, count(*) FILTER (WHERE status='firing') AS open
+           FROM alerts WHERE incident_id = %s""",
+        (incident_id,),
+    )
+    r = cur.fetchone() or {"total": 0, "open": 0}
+    cur.execute(
+        """UPDATE alert_incidents
+           SET alert_count = %s, open_count = %s, updated_at = now()
+           WHERE id = %s""",
+        (int(r["total"]), int(r["open"]), incident_id),
+    )
+    return {"alert_count": int(r["total"]), "open_count": int(r["open"])}
+
+
 def attach(alert_row: dict) -> int | None:
     """把一条 firing 告警挂到事件上（必要时新建）。返回 incident_id。"""
     key = _key(alert_row)
@@ -44,6 +66,11 @@ def attach(alert_row: dict) -> int | None:
         return None
     sev = str(alert_row.get("severity") or "P2")
     with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        # 已经挂过就别重复计数（重复上报 / backfill 都会走到这里）
+        cur.execute("SELECT incident_id FROM alerts WHERE id = %s", (int(alert_row["id"]),))
+        cur_row = cur.fetchone()
+        if cur_row and cur_row.get("incident_id"):
+            return int(cur_row["incident_id"])
         cur.execute(
             """SELECT * FROM alert_incidents
                WHERE incident_key = %s AND status = 'open'
@@ -69,13 +96,13 @@ def attach(alert_row: dict) -> int | None:
             inc_id = int(row["id"])
             cur.execute(
                 """UPDATE alert_incidents
-                   SET alert_count = alert_count + 1, open_count = open_count + 1,
-                       severity = %s, last_seen_at = now(), updated_at = now()
+                   SET severity = %s, last_seen_at = now(), updated_at = now()
                    WHERE id = %s""",
                 (_worse(sev, str(row["severity"])), inc_id),
             )
         cur.execute("UPDATE alerts SET incident_id = %s WHERE id = %s",
                     (inc_id, int(alert_row["id"])))
+        _recount(cur, inc_id)
     return inc_id
 
 
@@ -85,13 +112,11 @@ def detach_on_resolve(alert_row: dict) -> int | None:
     if not inc_id:
         return None
     with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute(
-            """UPDATE alert_incidents
-               SET open_count = GREATEST(open_count - 1, 0), last_seen_at = now(), updated_at = now()
-               WHERE id = %s RETURNING open_count, status""",
-            (int(inc_id),),
-        )
-        row = cur.fetchone()
+        counts = _recount(cur, int(inc_id))
+        cur.execute("SELECT status FROM alert_incidents WHERE id = %s", (int(inc_id),))
+        row = dict(counts)
+        row["status"] = (cur.fetchone() or {}).get("status")
+        cur.execute("UPDATE alert_incidents SET last_seen_at = now() WHERE id = %s", (int(inc_id),))
         if row and int(row["open_count"]) == 0 and row["status"] == "open":
             cur.execute(
                 """UPDATE alert_incidents
@@ -100,6 +125,46 @@ def detach_on_resolve(alert_row: dict) -> int | None:
                 (int(inc_id),),
             )
     return int(inc_id)
+
+
+def reconcile() -> dict:
+    """把事件表修回「和成员一致」的状态。
+
+    三类脏数据都是真实产生过的：
+      * 计数漂移（重复 attach / TTL 删掉已恢复成员，没人减）
+      * 成员全恢复但事件还开着（resolve 没走 detach 的路径：stale / 批量 / prune）
+      * 0 成员的孤儿事件（TTL 把恢复的成员删干净了）
+
+    这个函数**可以随时重复跑**：先把计数按成员重算，再关掉没有 firing 成员的 open 事件。
+    """
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """UPDATE alert_incidents i
+               SET alert_count = s.total, open_count = s.open, updated_at = now()
+               FROM (
+                   SELECT i2.id,
+                          count(a.id) AS total,
+                          count(a.id) FILTER (WHERE a.status = 'firing') AS open
+                   FROM alert_incidents i2
+                   LEFT JOIN alerts a ON a.incident_id = i2.id
+                   GROUP BY i2.id
+               ) s
+               WHERE i.id = s.id
+                 AND (i.alert_count <> s.total OR i.open_count <> s.open)"""
+        )
+        fixed = cur.rowcount
+        cur.execute(
+            """UPDATE alert_incidents i
+               SET status='closed', closed_at=now(), closed_by='reconcile', updated_at=now()
+               WHERE i.status='open'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM alerts a WHERE a.incident_id = i.id AND a.status='firing'
+                 )"""
+        )
+        closed = cur.rowcount
+    if fixed or closed:
+        log.warning("事件对账：修正计数 %s 条，关闭无未恢复成员的事件 %s 个", fixed, closed)
+    return {"recounted": fixed, "closed": closed}
 
 
 def list_incidents(status: str = "open", limit: int = 50) -> list[dict]:
