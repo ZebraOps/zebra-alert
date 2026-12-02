@@ -13,7 +13,7 @@ from typing import Any
 from psycopg2.extras import Json, RealDictCursor
 
 from .db import conn
-from . import routing
+from . import noise, routing
 
 # 抖动判定：30 分钟内至少 3 次「恢复→再触发」即视为抖动
 FLAP_WINDOW_SECONDS = 30 * 60
@@ -606,6 +606,44 @@ def add_override(rotation_name: str, member: str, start_at, end_at, reason: str 
             (rotation_name, member, start_at, end_at, reason),
         )
         return cur.fetchone()
+
+
+def noise_silence_draft(service: str, name: str, hours: int = 24, scope: str = "alert") -> dict:
+    """给噪声 Top 里的一条生成静默草案，并**当场统计会命中多少条**。
+
+    翻译逻辑在 app/noise.py（纯函数、有单测），这里只负责取真实 labels 并把命中数数出来。
+    """
+    with conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """SELECT id, labels, status FROM alerts
+               WHERE last_seen_at > now() - (%s || ' hours')::interval
+                 AND (%s = '' OR service = %s)""",
+            (max(1, int(hours)), service or "", service or ""),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+        label_rows = [(r.get("labels") or {}) for r in rows]
+        open_ids = [int(r["id"]) for r in rows if str(r.get("status")) == "firing"][:200]
+
+    if not label_rows:
+        return {"matchers": [], "matched": 0, "bucket": 0, "open_ids": [], "note": "窗口内没有告警"}
+
+    keys: set[str] = set()
+    for labels in label_rows:
+        keys.update(str(k) for k in labels.keys())
+
+    matchers = noise.build_matchers(keys, service, name, scope)
+    if not matchers:
+        return {"matchers": [], "matched": 0, "bucket": len(label_rows), "open_ids": open_ids,
+                "note": "这些告警没有 alertname/service 标签，无法按规则静默；只能批量静默当前还开着的告警（新告警仍会进来）"}
+
+    matched = noise.count_matching(matchers, label_rows)
+    return {
+        "matchers": matchers,
+        "matched": matched,
+        "bucket": len(label_rows),
+        "open_ids": open_ids,
+        "note": "" if matched else "这套 matcher 在窗口内命中 0 条：labels 结构和预期不符，别直接发",
+    }
 
 
 def delete_override(override_id: int) -> bool:

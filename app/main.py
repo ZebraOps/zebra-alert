@@ -381,6 +381,25 @@ def noise(hours: int = Query(default=24, ge=1, le=720), limit: int = Query(defau
     return {"items": store.noise_top(hours, limit), "hours": hours}
 
 
+class NoiseSilenceBody(BaseModel):
+    service: str = ""
+    name: str = ""
+    hours: int = Field(default=24, ge=1, le=720)
+    scope: str = "alert"            # alert = 只静默这条规则；service = 整个服务
+
+
+@app.post("/alert/api/noise/silence-draft")
+def noise_silence_draft(body: NoiseSilenceBody) -> dict:
+    """把噪声 Top 的一行变成静默草案，并统计会命中多少条。
+
+    不做自动静默：静默是把告警按下去，误静默一条 P0 的代价比噪声本身大得多。
+    这里只把 matchers 和目标数量摆出来，由人确认后调 /alert/api/silences 落库。
+    """
+    if body.scope not in ("alert", "service"):
+        raise HTTPException(status_code=400, detail="scope 只能是 alert 或 service")
+    return store.noise_silence_draft(body.service, body.name, body.hours, body.scope)
+
+
 # ---------------- 字段映射模板（新接一个源不用改代码） ----------------
 class MappingBody(BaseModel):
     name: str = Field(min_length=1, max_length=64)
@@ -587,6 +606,8 @@ class OverrideBody(BaseModel):
     start_at: str                   # ISO8601，带时区最佳
     end_at: str
     reason: str = ""
+    # reject = 时段冲突就 409（默认）；replace = 先清掉重叠的换班再写
+    on_conflict: str = "reject"
 
 
 @app.get("/alert/api/channels")
@@ -681,10 +702,18 @@ def create_override(body: OverrideBody) -> dict:
     时段冲突默认拒绝（409）——两条换班并存时「谁值班」取决于查询顺序，
     这种错没人会主动发现，所以宁可不写。
     """
+    replaced = 0
+    if body.on_conflict == "replace":
+        # 「替换」是显式动作：先把重叠的换班删掉再写，避免两条记录并存导致
+        # 「现在谁值班」取决于查询顺序。replaced 数量要回给前端看到。
+        replaced = store.delete_overrides_between(body.rotation_name, body.start_at, body.end_at)
     try:
-        row = store.add_override(body.rotation_name, body.member, body.start_at, body.end_at, body.reason)
+        row = store.add_override(body.rotation_name, body.member, body.start_at, body.end_at,
+                                 body.reason, allow_conflict=replaced > 0)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if replaced:
+        row = {**row, "replaced": replaced}
     try:
         notify.send_shift_change(body.rotation_name, body.member,
                                  datetime.fromisoformat(body.start_at),
@@ -780,6 +809,34 @@ def put_holiday(body: HolidayBody) -> dict:
     if body.kind not in ("holiday", "workday"):
         raise HTTPException(status_code=400, detail="kind 只能是 holiday 或 workday")
     return store.upsert_holiday(body.day, body.name, body.kind, body.note)
+
+
+class HolidayBatchBody(BaseModel):
+    items: list[HolidayBody] = []
+    overwrite: bool = True
+
+
+@app.post("/alert/api/oncall/holidays/batch")
+def put_holidays_batch(body: HolidayBatchBody) -> dict:
+    """批量写入节假日/调休。
+
+    逐个 PUT 会让「导入春节 7 天」变成 7 次请求、7 次弹窗；这里一次写完。
+    overwrite=False 时跳过已存在的日期，用于「补录」而不是「覆盖」。
+    """
+    if not body.items:
+        raise HTTPException(status_code=400, detail="items 为空")
+    bad = [i.day for i in body.items if i.kind not in ("holiday", "workday")]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"kind 只能是 holiday 或 workday：{bad[:3]}")
+    existing = {h["day"] for h in store.list_holidays()}
+    written, skipped = 0, 0
+    for item in body.items:
+        if not body.overwrite and item.day in existing:
+            skipped += 1
+            continue
+        store.upsert_holiday(item.day, item.name, item.kind, item.note)
+        written += 1
+    return {"ok": True, "written": written, "skipped": skipped, "total": len(body.items)}
 
 
 @app.delete("/alert/api/oncall/holidays/{day}")
