@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import db, escalate, incident, mapping, normalize, notify, playbooks, probe, routing, signals, store
+from . import db, escalate, incident, infer, mapping, normalize, notify, playbooks, probe, routing, signals, store
 from .config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -406,6 +406,49 @@ def del_mapping(name: str) -> dict:
     if not store.delete_mapping(name):
         raise HTTPException(status_code=404, detail="mapping not found")
     return {"ok": True, "name": name}
+
+
+class InferBody(BaseModel):
+    source_kind: str = "generic"
+    sample: Any = None
+
+
+class PreviewBody(BaseModel):
+    mapping: dict = Field(default_factory=dict)
+    sample: Any = None
+
+
+@app.post("/alert/api/mappings/infer")
+def infer_mapping(body: InferBody) -> dict:
+    """从一条真实样例推断映射草案。**不落库**：用户看到结果并且试跑通过后才保存。
+
+    规则引擎（app/infer.py），不走模型——接告警这条链路不能依赖模型可用性。
+    """
+    if body.sample is None:
+        raise HTTPException(status_code=400, detail="缺少样例 payload")
+    try:
+        return infer.draft(body.source_kind, body.sample)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"样例无法解析：{exc}") from exc
+
+
+@app.post("/alert/api/mappings/preview")
+def preview_mapping(body: PreviewBody) -> dict:
+    """试跑：用"还没保存的草案"翻译样例，返回会生成什么告警。不落库、不推送。"""
+    if body.sample is None:
+        raise HTTPException(status_code=400, detail="缺少样例 payload")
+    items = mapping.to_generic_items(body.sample, body.mapping or {})
+    normalized = normalize.normalize_generic({"alerts": items}) if items else []
+    keep = (
+        "name", "severity", "service", "environment", "entity_kind", "entity_id",
+        "status", "summary", "fingerprint", "labels",
+    )
+    return {
+        "item_count": len(items),
+        "count": len(normalized),
+        "normalized": [{k: n.get(k) for k in keep} for n in normalized],
+        "note": "" if items else "模板没有解析出任何条目：检查 items_path 与 fields",
+    }
 
 
 @app.post("/alert/api/mappings/{name}/test")
